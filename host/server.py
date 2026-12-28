@@ -52,8 +52,9 @@ DEFAULT_CONFIG = {
     "model": "DeepSeek",
     "italic_model": False,
     "italic_weather": False,
-    "wifi_ssid": "",
-    "wifi_pass": "",
+    "wifi_list": [],
+    "boot_wait_sec": 20,
+    "refresh_sec": 180,
 }
 
 CONFIG = dict(DEFAULT_CONFIG)
@@ -97,8 +98,31 @@ def load_config():
             cfg["italic_weather"] = legacy
     cfg["italic_model"] = bool(cfg.get("italic_model", False))
     cfg["italic_weather"] = bool(cfg.get("italic_weather", False))
-    cfg["wifi_ssid"] = str(cfg.get("wifi_ssid") or "").strip()
-    cfg["wifi_pass"] = str(cfg.get("wifi_pass") or "")
+    # ---- 8266 自联网设置 ----
+    def _clampi(v, lo, hi, dflt):
+        try:
+            iv = int(v)
+        except (TypeError, ValueError):
+            return dflt
+        return max(lo, min(hi, iv))
+
+    cfg["boot_wait_sec"] = _clampi(cfg.get("boot_wait_sec"), 0, 60, 20)
+    cfg["refresh_sec"] = _clampi(cfg.get("refresh_sec"), 60, 43200, 180)
+    raw_list = raw.get("wifi_list") if isinstance(raw, dict) else None
+    if isinstance(raw_list, list):
+        wl = raw_list
+    else:
+        wl = []
+        legacy_ssid = str(cfg.get("wifi_ssid") or "").strip()
+        if legacy_ssid:
+            wl = [{"ssid": legacy_ssid, "pass": str(cfg.get("wifi_pass") or "")}]
+    clean = []
+    for e in wl:
+        if isinstance(e, dict):
+            ss = str(e.get("ssid") or "").strip()
+            if ss:
+                clean.append({"ssid": ss, "pass": str(e.get("pass") or "")})
+    cfg["wifi_list"] = clean[:5]
     return cfg
 
 
@@ -288,8 +312,10 @@ def build_snapshot():
         "model": CONFIG.get("model") or "DeepSeek",
         "italic_model": bool(CONFIG.get("italic_model", False)),
         "italic_weather": bool(CONFIG.get("italic_weather", False)),
-        "wifi": {"ssid": CONFIG.get("wifi_ssid", "") or "", "pass": CONFIG.get("wifi_pass", "") or ""},
-        "deepseek": cached("deepseek", DEEPSEEK_TTL, fetch_deepseek),
+        "wifi": CONFIG.get("wifi_list", []),
+        "boot_wait": int(CONFIG.get("boot_wait_sec", 20)),
+        "refresh": int(CONFIG.get("refresh_sec", 180)),
+        "deepseek": cached("deepseek", int(CONFIG.get("refresh_sec", 180)), fetch_deepseek),
         "weather": cached("weather", WEATHER_TTL, fetch_weather),
     }
 

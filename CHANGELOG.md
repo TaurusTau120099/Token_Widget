@@ -3,8 +3,12 @@
 ## 未发布（main）
 
 ### 新增
-- 上位机 GUI 新增「8266 自联网 WiFi」设置（SSID / 密码，可显示）：随快照 JSON 经串口下发，
-  8266 存入 EEPROM（断电不丢）；上位机关闭/离线时 8266 自行联网优先用该凭据，失败回落 config.h 的 WIFI_SSIDS
+- 上位机 GUI 新增「8266 自联网设置」卡片：5 个按优先级的 WiFi（SSID+密码，可显示密码）、
+  开机等待上位机时间（0-60 秒，0=不等直接连 WiFi）、刷新频率（60-43200 秒，默认 180=3 分钟）；
+  随快照 JSON 经串口下发，8266 存入 EEPROM（断电不丢）
+- 8266 自行联网：按优先级依次尝试 5 个 WiFi（失败回落 config.h 的 WIFI_SSIDS）；
+  余额自取间隔 = 刷新频率；开机等待时间到时即连 WiFi（不再被 30s 重试门限拖延）
+- 上位机 DeepSeek 数据缓存 TTL 跟随「刷新频率」设置（天气仍 4 小时）
 - 开机进度动画：Token Share 标题 + 进度条 + 状态文字（waiting host… → WiFi: <ssid> →
   NTP sync… → loading data… / loading weather…），首帧数据到达后切入主界面
 

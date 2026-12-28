@@ -51,7 +51,6 @@ bool italicWeather = false;   // 天气部分斜体：地址 / Today / Tomorrow�
 
 const unsigned long HOST_TIMEOUT_MS       = 120UL * 1000UL;
 const unsigned long WIFI_RETRY_MS         = 30UL * 1000UL;
-const unsigned long SELF_FETCH_INTERVAL_MS = 5UL * 60UL * 1000UL;
 const unsigned long WEATHER_SELF_INTERVAL_MS = 4UL * 3600UL * 1000UL;
 unsigned long lastWeatherSelfMs = 0;
 
@@ -60,8 +59,16 @@ bool bootDone = false;
 char bootStatus[40] = "waiting host...";
 
 // ---- 8266 自联网 WiFi 凭据（上位机下发 → 存 EEPROM，持久化）----
-#define WIFI_STORE_MAGIC 0x54574D31UL
-struct WifiStore { uint32_t magic; char ssid[33]; char pass[65]; };
+#define WIFI_STORE_MAGIC 0x54574D32UL
+#define WIFI_MAX 5
+struct WifiEntry { char ssid[33]; char pass[65]; };
+struct WifiStore {
+  uint32_t magic;
+  uint8_t count;
+  uint8_t bootWaitSec;   // 0-60；0 = 不等上位机直接连 WiFi
+  uint16_t refreshSec;   // 60-43200
+  WifiEntry list[WIFI_MAX];
+};
 WifiStore wifiStore;
 bool wifiStoreValid = false;
 
@@ -106,11 +113,23 @@ void animateBoot() {
 }
 
 void loadWifiStore() {
-  EEPROM.begin(128);
+  EEPROM.begin(600);
   EEPROM.get(0, wifiStore);
-  wifiStore.ssid[32] = 0;
-  wifiStore.pass[64] = 0;
-  if (wifiStore.magic == WIFI_STORE_MAGIC && wifiStore.ssid[0]) wifiStoreValid = true;
+  for (int i = 0; i < WIFI_MAX; i++) {
+    wifiStore.list[i].ssid[32] = 0;
+    wifiStore.list[i].pass[64] = 0;
+  }
+  if (wifiStore.magic == WIFI_STORE_MAGIC) {
+    wifiStoreValid = true;
+    if (wifiStore.count > WIFI_MAX) wifiStore.count = 0;
+    if (wifiStore.bootWaitSec > 60) wifiStore.bootWaitSec = 20;
+    if (wifiStore.refreshSec < 60 || wifiStore.refreshSec > 43200) wifiStore.refreshSec = 180;
+  } else {
+    wifiStoreValid = false;
+    memset(&wifiStore, 0, sizeof(wifiStore));
+    wifiStore.bootWaitSec = 20;
+    wifiStore.refreshSec = 180;
+  }
 }
 
 // ---------------- helpers ----------------
@@ -194,9 +213,11 @@ void connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   delay(100);
-  // 上位机下发的 WiFi（EEPROM，持久化）优先；失败再试 config.h 里的
+  // 上位机下发的 WiFi 列表（EEPROM，按优先级）优先；失败再试 config.h 里的
   if (wifiStoreValid) {
-    if (tryWiFi(wifiStore.ssid, wifiStore.pass)) return;
+    for (int i = 0; i < wifiStore.count && i < WIFI_MAX; i++) {
+      if (wifiStore.list[i].ssid[0] && tryWiFi(wifiStore.list[i].ssid, wifiStore.list[i].pass)) return;
+    }
   }
   int n = sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]);
   for (int i = 0; i < n; i++) {
@@ -488,22 +509,51 @@ void applyHostJson(const String& json) {
     if (n != dsName) { dsName = n; dsChanged = true; }
   }
 
-  // ---- 上位机下发的 8266 自联网 WiFi 凭据（存 EEPROM，持久化）----
+  // ---- 上位机下发的 8266 自联网设置（WiFi×5 / 开机等待 / 刷新频率）→ 存 EEPROM ----
   {
-    const char* ws = doc["wifi"]["ssid"] | "";
-    if (ws[0]) {
-      const char* wp = doc["wifi"]["pass"] | "";
-      if (strcmp(ws, wifiStore.ssid) != 0 || strcmp(wp, wifiStore.pass) != 0) {
-        wifiStore.magic = WIFI_STORE_MAGIC;
-        strncpy(wifiStore.ssid, ws, 32);
-        wifiStore.ssid[32] = 0;
-        strncpy(wifiStore.pass, wp, 64);
-        wifiStore.pass[64] = 0;
-        EEPROM.put(0, wifiStore);
-        EEPROM.commit();
-        wifiStoreValid = true;
-        Serial.printf("[wifi] creds saved [%s]\n", wifiStore.ssid);
+    bool changed = false;
+    JsonArray wl = doc["wifi"].as<JsonArray>();
+    if (!wl.isNull()) {
+      WifiEntry nl[WIFI_MAX];
+      memset(nl, 0, sizeof(nl));
+      uint8_t n = 0;
+      for (JsonObject e : wl) {
+        if (n >= WIFI_MAX) break;
+        const char* es = e["ssid"] | "";
+        if (!es[0]) continue;
+        strncpy(nl[n].ssid, es, 32);
+        const char* ep = e["pass"] | "";
+        strncpy(nl[n].pass, ep, 64);
+        n++;
       }
+      if (!wifiStoreValid || n != wifiStore.count || memcmp(nl, wifiStore.list, sizeof(nl)) != 0) {
+        memcpy(wifiStore.list, nl, sizeof(nl));
+        wifiStore.count = n;
+        changed = true;
+      }
+    }
+    int bw = doc["boot_wait"] | -1;
+    if (bw >= 0) {
+      if (bw > 60) bw = 60;
+      if (bw != (int)wifiStore.bootWaitSec) { wifiStore.bootWaitSec = (uint8_t)bw; changed = true; }
+    }
+    long rs = doc["refresh"] | 0;
+    if (rs > 0) {
+      if (rs < 60) rs = 60;
+      if (rs > 43200) rs = 43200;
+      if (rs != (long)wifiStore.refreshSec) { wifiStore.refreshSec = (uint16_t)rs; changed = true; }
+    }
+    if (changed) {
+      wifiStore.magic = WIFI_STORE_MAGIC;
+      EEPROM.put(0, wifiStore);
+      EEPROM.commit();
+      wifiStoreValid = true;
+      Serial.print("[cfg] saved wifi=");
+      Serial.print((int)wifiStore.count);
+      Serial.print(" bootwait=");
+      Serial.print((int)wifiStore.bootWaitSec);
+      Serial.print(" refresh=");
+      Serial.println((int)wifiStore.refreshSec);
     }
   }
 
@@ -849,10 +899,10 @@ void loop() {
 
   // 上位机离线（或开机 20s 无数据）→ 8266 自行连 WiFi 取余额 + 天气（限频，避免连续 HTTPS 阻塞界面）
   bool hostSilent = (lastHostDataMs > 0) ? (now - lastHostDataMs > HOST_TIMEOUT_MS)
-                                         : (now > 20000UL);
+                                         : (now > (unsigned long)wifiStore.bootWaitSec * 1000UL);
   if (!hostOnline && hostSilent) {
     if (WiFi.status() != WL_CONNECTED) {
-      if (now - lastWifiTryMs > WIFI_RETRY_MS) {
+      if (lastWifiTryMs == 0 || now - lastWifiTryMs > WIFI_RETRY_MS) {
         lastWifiTryMs = now;
         connectWiFi();
       }
@@ -864,9 +914,10 @@ void loop() {
         struct tm* tm = localtime(&tt);
         if (tm->tm_hour == 0 && tm->tm_yday != lastSyncDay) syncTimeNTP();
       }
-      if (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= SELF_FETCH_INTERVAL_MS) {
+      unsigned long dsIv = (unsigned long)wifiStore.refreshSec * 1000UL;
+      if (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= dsIv) {
         bool okds = fetchDeepSeekSelf();
-        lastSelfFetchMs = okds ? now : (now - SELF_FETCH_INTERVAL_MS + 60000UL);  // 失败 60s 后重试
+        lastSelfFetchMs = okds ? now : (now - dsIv + 60000UL);  // 失败 60s 后重试
       }
       if (lastWeatherSelfMs == 0 || now - lastWeatherSelfMs >= WEATHER_SELF_INTERVAL_MS) {
         bool okwx = fetchWeatherSelf();

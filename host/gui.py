@@ -152,8 +152,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("Desktop Token Share 上位机")
-        root.geometry("680x820")
-        root.minsize(620, 680)
+        root.geometry("700x1000")
+        root.minsize(640, 700)
         root.configure(bg=BG)
 
         self._setup_style()
@@ -238,30 +238,48 @@ class App:
         tk.Label(xrow, text="留空 = 直连", bg=CARD, fg=MUTED, font=(FONT, 9)
                  ).grid(row=0, column=1, padx=(8, 0))
 
-        # ── 卡片：8266 自联网 WiFi（下发 → 8266 存 EEPROM）──
-        inner = self._card(body, "8266 自联网 WiFi（上位机关闭时自动连接）")
+        # ── 卡片：8266 自联网设置（WiFi×5 优先级 + 等待时间 + 刷新频率 → EEPROM）──
+        inner = self._card(body, "8266 自联网设置（上位机关闭时自动连接）")
         inner.columnconfigure(1, weight=1)
+        inner.columnconfigure(2, weight=1)
 
-        tk.Label(inner, text="WiFi 名称 (SSID)", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=0, column=0, sticky="w", pady=4)
-        self.var_wifi_ssid = tk.StringVar(value=cfg.get("wifi_ssid", ""))
-        ttk.Entry(inner, textvariable=self.var_wifi_ssid).grid(
-            row=0, column=1, sticky="ew", pady=4, padx=(12, 0))
+        wl = cfg.get("wifi_list") or []
+        self.wifi_vars = []
+        self.wifi_pass_entries = []
+        for i in range(5):
+            ssid = wl[i]["ssid"] if i < len(wl) else ""
+            pw = wl[i]["pass"] if i < len(wl) else ""
+            tk.Label(inner, text="WiFi %d%s" % (i + 1, "（优先）" if i == 0 else ""),
+                     bg=CARD, fg=TEXT, font=(FONT, 10)
+                     ).grid(row=i, column=0, sticky="w", pady=2)
+            vs = tk.StringVar(value=ssid)
+            vp = tk.StringVar(value=pw)
+            self.wifi_vars.append((vs, vp))
+            ttk.Entry(inner, textvariable=vs).grid(row=i, column=1, sticky="ew", pady=2, padx=(10, 6))
+            pe = ttk.Entry(inner, textvariable=vp, show="*")
+            pe.grid(row=i, column=2, sticky="ew", pady=2)
+            self.wifi_pass_entries.append(pe)
+        brow = tk.Frame(inner, bg=CARD)
+        brow.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
+        tk.Label(brow, text="开机等待上位机", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left")
+        self.var_bootwait = tk.StringVar(value=str(cfg.get("boot_wait_sec", 20)))
+        ttk.Entry(brow, textvariable=self.var_bootwait, width=4).pack(side="left", padx=(4, 2))
+        tk.Label(brow, text="秒（0-60，0=不等）", bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left")
+        tk.Label(brow, text="   刷新频率", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left")
+        self.var_refresh = tk.StringVar(value=str(cfg.get("refresh_sec", 180)))
+        ttk.Entry(brow, textvariable=self.var_refresh, width=6).pack(side="left", padx=(4, 2))
+        tk.Label(brow, text="秒（60-43200，默认 180）", bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left")
 
-        tk.Label(inner, text="WiFi 密码", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=1, column=0, sticky="w", pady=4)
-        wrow = tk.Frame(inner, bg=CARD)
-        wrow.grid(row=1, column=1, sticky="ew", pady=4, padx=(12, 0))
-        wrow.columnconfigure(0, weight=1)
-        self.var_wifi_pass = tk.StringVar(value=cfg.get("wifi_pass", ""))
-        self.ent_wifi_pass = ttk.Entry(wrow, textvariable=self.var_wifi_pass, show="*")
-        self.ent_wifi_pass.grid(row=0, column=0, sticky="ew")
+        brow2 = tk.Frame(inner, bg=CARD)
+        brow2.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         self.var_show_wifi = tk.BooleanVar(value=False)
-        ttk.Checkbutton(wrow, text="显示", variable=self.var_show_wifi,
+        ttk.Checkbutton(brow2, text="显示密码", variable=self.var_show_wifi,
                         command=self.toggle_wifi_pass, style="Card.TCheckbutton"
-                        ).grid(row=0, column=1, padx=(8, 0))
-        tk.Label(wrow, text="保存后经串口写入 8266（存 EEPROM，断电不丢）", bg=CARD,
-                 fg=MUTED, font=(FONT, 9)).grid(row=0, column=2, padx=(8, 0))
+                        ).pack(side="left")
+        tk.Label(brow2, text="保存后经串口写入 8266（EEPROM，断电不丢）", bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left", padx=(10, 0))
 
         # ── 卡片：显示选项 ──
         inner = self._card(body, "显示选项")
@@ -301,7 +319,7 @@ class App:
                  ).pack(anchor="w", padx=12, pady=(6, 2))
         holder = tk.Frame(logf, bg=CARD)
         holder.pack(fill="both", expand=True, padx=10, pady=(0, 8))
-        self.txt = tk.Text(holder, height=10, state="disabled", wrap="none",
+        self.txt = tk.Text(holder, height=6, state="disabled", wrap="none",
                            bg=LOG_BG, fg=LOG_FG, font=("Consolas", 9), relief="flat",
                            padx=8, pady=6, insertbackground=LOG_FG)
         self.txt.pack(side="left", fill="both", expand=True)
@@ -338,7 +356,9 @@ class App:
         self.ent_key.configure(show="" if self.var_show.get() else "*")
 
     def toggle_wifi_pass(self):
-        self.ent_wifi_pass.configure(show="" if self.var_show_wifi.get() else "*")
+        show = "" if self.var_show_wifi.get() else "*"
+        for e in self.wifi_pass_entries:
+            e.configure(show=show)
 
     def search_city(self):
         q = self.var_city.get().strip()
@@ -428,6 +448,20 @@ class App:
         if any(not (32 <= ord(c) < 127) for c in model):
             messagebox.showerror("错误", "模型名称只能用英文/数字等 ASCII 字符（屏幕字库限制）")
             return
+        try:
+            boot_wait = int(self.var_bootwait.get().strip() or "20")
+            if not (0 <= boot_wait <= 60):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("错误", "开机等待上位机时间需为 0~60 秒的整数（0=不等待）")
+            return
+        try:
+            refresh = int(self.var_refresh.get().strip() or "180")
+            if not (60 <= refresh <= 43200):
+                raise ValueError
+        except ValueError:
+            messagebox.showerror("错误", "刷新频率需为 60~43200 秒的整数（默认 180=3 分钟）")
+            return
         cfg = {
             "serial_port": self.var_port.get().strip() or "COM10",
             "baud": baud,
@@ -437,8 +471,12 @@ class App:
             "model": model,
             "italic_model": bool(self.var_italic_model.get()),
             "italic_weather": bool(self.var_italic_weather.get()),
-            "wifi_ssid": self.var_wifi_ssid.get().strip(),
-            "wifi_pass": self.var_wifi_pass.get(),
+            "wifi_list": [
+                {"ssid": vs.get().strip(), "pass": vp.get()}
+                for (vs, vp) in self.wifi_vars if vs.get().strip()
+            ],
+            "boot_wait_sec": boot_wait,
+            "refresh_sec": refresh,
         }
         try:
             with open(bridge.CONFIG_PATH, "w", encoding="utf-8") as f:
