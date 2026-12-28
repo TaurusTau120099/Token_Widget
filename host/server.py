@@ -52,6 +52,8 @@ DEFAULT_CONFIG = {
     "model": "DeepSeek",
     "italic_model": False,
     "italic_weather": False,
+    "wifi_ssid": "",
+    "wifi_pass": "",
 }
 
 CONFIG = dict(DEFAULT_CONFIG)
@@ -95,6 +97,8 @@ def load_config():
             cfg["italic_weather"] = legacy
     cfg["italic_model"] = bool(cfg.get("italic_model", False))
     cfg["italic_weather"] = bool(cfg.get("italic_weather", False))
+    cfg["wifi_ssid"] = str(cfg.get("wifi_ssid") or "").strip()
+    cfg["wifi_pass"] = str(cfg.get("wifi_pass") or "")
     return cfg
 
 
@@ -284,6 +288,7 @@ def build_snapshot():
         "model": CONFIG.get("model") or "DeepSeek",
         "italic_model": bool(CONFIG.get("italic_model", False)),
         "italic_weather": bool(CONFIG.get("italic_weather", False)),
+        "wifi": {"ssid": CONFIG.get("wifi_ssid", "") or "", "pass": CONFIG.get("wifi_pass", "") or ""},
         "deepseek": cached("deepseek", DEEPSEEK_TTL, fetch_deepseek),
         "weather": cached("weather", WEATHER_TTL, fetch_weather),
     }

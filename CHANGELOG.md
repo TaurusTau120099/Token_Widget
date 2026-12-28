@@ -1,5 +1,13 @@
 # Changelog
 
+## 未发布（main）
+
+### 新增
+- 上位机 GUI 新增「8266 自联网 WiFi」设置（SSID / 密码，可显示）：随快照 JSON 经串口下发，
+  8266 存入 EEPROM（断电不丢）；上位机关闭/离线时 8266 自行联网优先用该凭据，失败回落 config.h 的 WIFI_SSIDS
+- 开机进度动画：Token Share 标题 + 进度条 + 状态文字（waiting host… → WiFi: <ssid> →
+  NTP sync… → loading data… / loading weather…），首帧数据到达后切入主界面
+
 ## v0.1.1c
 
 ### 新增：关闭上位机也能显示全部信息（8266 自行联网）

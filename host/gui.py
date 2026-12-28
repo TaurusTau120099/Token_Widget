@@ -152,8 +152,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("Desktop Token Share 上位机")
-        root.geometry("680x720")
-        root.minsize(620, 620)
+        root.geometry("680x820")
+        root.minsize(620, 680)
         root.configure(bg=BG)
 
         self._setup_style()
@@ -238,6 +238,31 @@ class App:
         tk.Label(xrow, text="留空 = 直连", bg=CARD, fg=MUTED, font=(FONT, 9)
                  ).grid(row=0, column=1, padx=(8, 0))
 
+        # ── 卡片：8266 自联网 WiFi（下发 → 8266 存 EEPROM）──
+        inner = self._card(body, "8266 自联网 WiFi（上位机关闭时自动连接）")
+        inner.columnconfigure(1, weight=1)
+
+        tk.Label(inner, text="WiFi 名称 (SSID)", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=0, column=0, sticky="w", pady=4)
+        self.var_wifi_ssid = tk.StringVar(value=cfg.get("wifi_ssid", ""))
+        ttk.Entry(inner, textvariable=self.var_wifi_ssid).grid(
+            row=0, column=1, sticky="ew", pady=4, padx=(12, 0))
+
+        tk.Label(inner, text="WiFi 密码", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=1, column=0, sticky="w", pady=4)
+        wrow = tk.Frame(inner, bg=CARD)
+        wrow.grid(row=1, column=1, sticky="ew", pady=4, padx=(12, 0))
+        wrow.columnconfigure(0, weight=1)
+        self.var_wifi_pass = tk.StringVar(value=cfg.get("wifi_pass", ""))
+        self.ent_wifi_pass = ttk.Entry(wrow, textvariable=self.var_wifi_pass, show="*")
+        self.ent_wifi_pass.grid(row=0, column=0, sticky="ew")
+        self.var_show_wifi = tk.BooleanVar(value=False)
+        ttk.Checkbutton(wrow, text="显示", variable=self.var_show_wifi,
+                        command=self.toggle_wifi_pass, style="Card.TCheckbutton"
+                        ).grid(row=0, column=1, padx=(8, 0))
+        tk.Label(wrow, text="保存后经串口写入 8266（存 EEPROM，断电不丢）", bg=CARD,
+                 fg=MUTED, font=(FONT, 9)).grid(row=0, column=2, padx=(8, 0))
+
         # ── 卡片：显示选项 ──
         inner = self._card(body, "显示选项")
         self.var_italic_model = tk.BooleanVar(value=bool(cfg.get("italic_model", False)))
@@ -311,6 +336,9 @@ class App:
 
     def toggle_key(self):
         self.ent_key.configure(show="" if self.var_show.get() else "*")
+
+    def toggle_wifi_pass(self):
+        self.ent_wifi_pass.configure(show="" if self.var_show_wifi.get() else "*")
 
     def search_city(self):
         q = self.var_city.get().strip()
@@ -409,6 +437,8 @@ class App:
             "model": model,
             "italic_model": bool(self.var_italic_model.get()),
             "italic_weather": bool(self.var_italic_weather.get()),
+            "wifi_ssid": self.var_wifi_ssid.get().strip(),
+            "wifi_pass": self.var_wifi_pass.get(),
         }
         try:
             with open(bridge.CONFIG_PATH, "w", encoding="utf-8") as f:

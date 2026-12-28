@@ -3,6 +3,7 @@
 #include <WiFiClientSecure.h>
 #include <ArduinoJson.h>
 #include <TFT_eSPI.h>
+#include <EEPROM.h>
 #include <time.h>
 #include <sys/time.h>
 #include "config.h"
@@ -53,6 +54,64 @@ const unsigned long WIFI_RETRY_MS         = 30UL * 1000UL;
 const unsigned long SELF_FETCH_INTERVAL_MS = 5UL * 60UL * 1000UL;
 const unsigned long WEATHER_SELF_INTERVAL_MS = 4UL * 3600UL * 1000UL;
 unsigned long lastWeatherSelfMs = 0;
+
+// ---- 开机进度动画 ----
+bool bootDone = false;
+char bootStatus[40] = "waiting host...";
+
+// ---- 8266 自联网 WiFi 凭据（上位机下发 → 存 EEPROM，持久化）----
+#define WIFI_STORE_MAGIC 0x54574D31UL
+struct WifiStore { uint32_t magic; char ssid[33]; char pass[65]; };
+WifiStore wifiStore;
+bool wifiStoreValid = false;
+
+void setBootStatus(const char* s) {
+  strncpy(bootStatus, s, sizeof(bootStatus) - 1);
+  bootStatus[sizeof(bootStatus) - 1] = 0;
+  if (!bootDone) {
+    tft.fillRect(0, 166, 240, 28, TFT_BLACK);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextFont(2);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.drawString(bootStatus, 120, 180, 2);
+  }
+}
+
+void drawBootScreen() {
+  tft.fillScreen(TFT_BLACK);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextFont(4);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.drawString("Token Share", 120, 70, 4);
+  tft.setTextFont(2);
+  tft.setTextColor(TFT_CYAN, TFT_BLACK);
+  tft.drawString("Desktop Widget", 120, 98, 2);
+  tft.drawRect(40, 138, 160, 14, TFT_WHITE);
+  setBootStatus(bootStatus);
+}
+
+void animateBoot() {
+  static unsigned long lastT = 0;
+  static int bx = 0;
+  unsigned long now = millis();
+  if (now - lastT < 24) return;
+  lastT = now;
+  bx += 2;
+  if (bx > 156) {
+    bx = 0;
+    tft.fillRect(42, 140, 156, 10, TFT_BLACK);
+  } else {
+    tft.fillRect(42, 140, bx, 10, TFT_GREEN);
+  }
+}
+
+void loadWifiStore() {
+  EEPROM.begin(128);
+  EEPROM.get(0, wifiStore);
+  wifiStore.ssid[32] = 0;
+  wifiStore.pass[64] = 0;
+  if (wifiStore.magic == WIFI_STORE_MAGIC && wifiStore.ssid[0]) wifiStoreValid = true;
+}
 
 // ---------------- helpers ----------------
 void ensureDayBase() {
@@ -110,30 +169,43 @@ void syncClockIfNeeded(uint32_t ts) {
   }
 }
 
+bool tryWiFi(const char* ssid, const char* pass) {
+  char st[40];
+  snprintf(st, sizeof(st), "WiFi: %s", ssid);
+  setBootStatus(st);
+  Serial.printf("Trying WiFi [%s] ...\n", ssid);
+  WiFi.begin(ssid, pass);
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println();
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.printf("Connected -> %s\n", WiFi.localIP().toString().c_str());
+    return true;
+  }
+  WiFi.disconnect();
+  delay(300);
+  return false;
+}
+
 void connectWiFi() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   delay(100);
+  // 上位机下发的 WiFi（EEPROM，持久化）优先；失败再试 config.h 里的
+  if (wifiStoreValid) {
+    if (tryWiFi(wifiStore.ssid, wifiStore.pass)) return;
+  }
   int n = sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]);
   for (int i = 0; i < n; i++) {
-    Serial.printf("Trying WiFi [%s] ...\n", WIFI_SSIDS[i]);
-    WiFi.begin(WIFI_SSIDS[i], WIFI_PASS);
-    unsigned long start = millis();
-    while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
-      delay(500);
-      Serial.print(".");
-    }
-    Serial.println();
-    if (WiFi.status() == WL_CONNECTED) {
-      Serial.printf("Connected -> %s\n", WiFi.localIP().toString().c_str());
-      return;
-    }
-    WiFi.disconnect();
-    delay(300);
+    if (tryWiFi(WIFI_SSIDS[i], WIFI_PASS)) return;
   }
 }
 
 void syncTimeNTP() {
+  setBootStatus("NTP sync...");
   configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
   unsigned long start = millis();
   while (millis() - start < 5000) {
@@ -150,6 +222,7 @@ void syncTimeNTP() {
 }
 
 bool fetchDeepSeekSelf() {
+  setBootStatus("loading data...");
   WiFiClientSecure client;
   client.setInsecure();
   client.setTimeout(12000);
@@ -270,6 +343,7 @@ bool httpGetPlain(const char* host, const String& path, String& body) {
 
 // 8266 自行获取三天天气：SELF_CITY（英文）→ 地理编码；留空 → IP 定位；再查 Open-Meteo 预报
 bool fetchWeatherSelf() {
+  setBootStatus("loading weather...");
   float lat = 0, lon = 0;
   char locName[24];
   locName[0] = 0;
@@ -412,6 +486,25 @@ void applyHostJson(const String& json) {
   if (model[0]) {
     String n = String(model);
     if (n != dsName) { dsName = n; dsChanged = true; }
+  }
+
+  // ---- 上位机下发的 8266 自联网 WiFi 凭据（存 EEPROM，持久化）----
+  {
+    const char* ws = doc["wifi"]["ssid"] | "";
+    if (ws[0]) {
+      const char* wp = doc["wifi"]["pass"] | "";
+      if (strcmp(ws, wifiStore.ssid) != 0 || strcmp(wp, wifiStore.pass) != 0) {
+        wifiStore.magic = WIFI_STORE_MAGIC;
+        strncpy(wifiStore.ssid, ws, 32);
+        wifiStore.ssid[32] = 0;
+        strncpy(wifiStore.pass, wp, 64);
+        wifiStore.pass[64] = 0;
+        EEPROM.put(0, wifiStore);
+        EEPROM.commit();
+        wifiStoreValid = true;
+        Serial.printf("[wifi] creds saved [%s]\n", wifiStore.ssid);
+      }
+    }
   }
 
   bool legacy = doc["italic"] | false;          // 兼容旧版单一 italic 字段
@@ -737,12 +830,12 @@ void setup() {
   delay(200);
   setupTimeZone();
 
+  loadWifiStore();
+
   tft.init();
   tft.setRotation(0);
-  tft.fillScreen(TFT_BLACK);
   locSpr.createSprite(80, 36);   // 加高：斜体上移后需要覆盖 151..186 区域
-
-  renderAll();
+  drawBootScreen();              // 开机进度动画，等首帧数据后切主界面
 }
 
 void loop() {
@@ -779,6 +872,23 @@ void loop() {
         bool okwx = fetchWeatherSelf();
         lastWeatherSelfMs = okwx ? now : (now - WEATHER_SELF_INTERVAL_MS + 60000UL);
       }
+    }
+  }
+
+  // 开机进度动画阶段：首帧数据到达才切到主界面
+  if (!bootDone) {
+    if (dsChanged || weatherChanged || dsValid || weatherValid) {
+      bootDone = true;
+      dsChanged = false;
+      weatherChanged = false;
+      tft.fillScreen(TFT_BLACK);
+      lastClockStr[0] = 0;
+      lastDateStr[0] = 0;
+      renderAll();
+    } else {
+      animateBoot();
+      delay(10);
+      return;
     }
   }
 
