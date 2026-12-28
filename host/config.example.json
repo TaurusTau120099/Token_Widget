@@ -1,0 +1,10 @@
+{
+  "serial_port": "COM10",
+  "baud": 115200,
+  "proxy": "",
+  "deepseek_key": "",
+  "city": "",
+  "model": "DeepSeek",
+  "italic_model": false,
+  "italic_weather": false
+}

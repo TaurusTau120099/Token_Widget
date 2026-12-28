@@ -1,0 +1,99 @@
+# Desktop Token Share
+
+ESP8266 + ST7789 240×240 桌面小摆件：显示 DeepSeek 余额、每日余额变动、时间日期、三天天气预报。
+
+```
+┌─────────────────────────┐
+│      14:23:05           │  ← 时间（逐位刷新）
+│    2026-12-28 SAT       │  ← 日期星期
+├─────────────────────────┤
+│ DeepSeek     DAY        │  ← 模型名（可切斜体）
+│ 51.20 CNY    ▲ 5.24     │  ← 余额（按量级自适应精度）+ 每日变动（红涨绿跌）
+├─────────────────────────┤
+│ Shanghai   Today  Tomor…│  ← 天气三列（过宽自动滚动，sprite 掩膜）
+│  Sun      Clr     Cld   │  ← 天气类型（居中）
+│ 4/-3     9/-1    10/0   │  ← 最高/最低温（居中）
+└─────────────────────────┘
+```
+
+## 架构
+
+```
+PC 上位机 (python host/gui.py)
+   ├─ 拉取 DeepSeek 余额（每 5 分钟，api.deepseek.com/user/balance）
+   ├─ 拉取 Open-Meteo 三天天气（每 4 小时，免费无 key；支持中文城市搜索）
+   └─ 每 10 秒把 JSON 通过串口 (COM10) 推给 ESP8266
+
+ESP8266 (src/main.cpp)
+   ├─ 解析串口 JSON → 刷新屏幕（分区域刷新，无整屏闪烁）
+   ├─ 时钟：开机对齐 + 每天 0 点对齐；每日变动基准：每天凌晨 2 点重置
+   └─ 上位机断开时：回退 WiFi 自查 DeepSeek（限频 5 分钟）
+```
+
+## 硬件
+
+| 屏幕引脚 | NodeMCU (ESP-12F 28 脚) | GPIO | 说明 |
+|---|---|---|---|
+| VCC | 3V3 | — | 3.3V 供电 |
+| GND | GND | — | 共地 |
+| SCL / SCK | D5 | GPIO14 | SPI 时钟 |
+| SDA / MOSI | D7 | GPIO13 | SPI 数据 |
+| CS | 不接 | — | 该屏无片选，模块内部常选 |
+| DC / RS | D3 | GPIO0 | 数据/命令 |
+| RES / RST | D4 | GPIO2 | 复位 |
+| BLK / LED | 3V3 | — | 背光（高电平点亮） |
+
+## 快速开始
+
+### 1. 固件（PlatformIO）
+
+```bash
+cp include/config.example.h include/config.h      # 填 WiFi 名称/密码、DeepSeek API Key
+pio run -t upload                                  # 烧录（upload_port 在 platformio.ini，默认 COM10）
+```
+
+### 2. 上位机
+
+```bash
+pip install pyserial                 # 唯一需要装的三方库；其余全部标准库
+python host/gui.py                   # 或双击 start_host.bat
+```
+
+首次使用在界面里填 DeepSeek API Key，城市可用「搜索」下拉框选（中英文均可），
+点「保存并应用」即可。界面里的「开机自启」会写注册表 Run 键。
+
+`host/config.json` 字段：`serial_port`、`baud`、`proxy`、`deepseek_key`、
+`city`（中文/英文均可）、`model`（屏幕上显示的名称）、`italic_model`、`italic_weather`。
+
+## 功能细节
+
+- **余额精度自适应**：几十→到分(51.20)，几百→到角(512.3)，几千→到元(5123)，
+  几万→滚动显示（始终带 CNY）；每日变动同理：几块→到分，几十→到角，几百→到元，上千→滚动（不带单位）
+- **每日变动**：红涨绿跌三角箭头；基准每天凌晨 2 点重置，开机不足 24 小时按开机值算
+- **天气**：昨天/今天/明天三列；地址按中文搜索，屏幕显示英文地名（固件字库仅 ASCII，西安 → Xi'an）；
+  过宽标签（如 Tomorrow、长地名）用离屏 sprite 掩膜无缝滚动
+- **斜体开关**：模型名 / 天气部分可独立在 GUI 里切换斜体显示
+- **防卡死**：串口数据丢失才回退 WiFi 自查，且限频；主循环 10ms，滚动 1px/30ms
+
+## 目录结构
+
+```
+├── platformio.ini           # ESP8266 + TFT_eSPI（ST7789 240x240）构建配置
+├── src/main.cpp             # 固件全部逻辑
+├── include/
+│   ├── config.example.h     # WiFi / API Key 模板
+│   └── config.h             # （gitignore）真实凭据
+├── host/
+│   ├── gui.py               # tkinter 图形界面上位机（主入口）
+│   ├── server.py            # 无窗口命令行版（抓取 + 串口推送）
+│   ├── config.example.json  # 配置模板
+│   ├── test_usage.py / test_serial.py
+├── scripts/                 # 调试用：串口抓包、GUI 截图、DTR/RTS 测试
+└── start_host.bat           # 双击启动 GUI
+```
+
+## 已知说明
+
+- 8266 无硬件浮点，绘制文字/图形避免抗锯齿类慢路径（drawWideLine 等）
+- 屏幕字库只有 ASCII（内置字体 + FreeSans FreeFont），所以天气地址显示英文地名
+- ChatGPT/Gemini 额度显示曾实现过，因需要 VPN/官方无额度接口等原因已移除

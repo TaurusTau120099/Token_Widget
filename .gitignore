@@ -1,0 +1,11 @@
+.pio/
+.vscode/
+include/config.h
+host/config.json
+host.log
+host.err.log
+gui_shot.png
+scripts/capture.log
+__pycache__/
+*.pyc
+.claude/

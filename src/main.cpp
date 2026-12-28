@@ -1,0 +1,597 @@
+#include <Arduino.h>
+#include <ESP8266WiFi.h>
+#include <WiFiClientSecure.h>
+#include <ArduinoJson.h>
+#include <TFT_eSPI.h>
+#include <time.h>
+#include <sys/time.h>
+#include "config.h"
+
+TFT_eSPI tft = TFT_eSPI();
+TFT_eSprite locSpr = TFT_eSprite(&tft);
+
+// ---- DeepSeek ----
+bool dsValid = false;
+float dsValue = 0;
+String dsUnit = "";
+String dsName = "DeepSeek";   // 模型名称（上位机可改）
+
+// ---- 每日余额变动 ----
+float dayBase = 0;
+bool dayBaseValid = false;
+int lastResetYday = -1;
+
+// ---- Weather ----
+struct WeatherDay { char date[8]; char cond[12]; float tmax; float tmin; };
+bool weatherValid = false;
+String weatherLoc = "";
+WeatherDay wd[3];
+
+bool hostOnline = false;
+bool timeSynced = false;
+unsigned long lastHostDataMs = 0;
+unsigned long lastWifiTryMs = 0;
+unsigned long lastSelfFetchMs = 0;
+int lastSyncDay = -1;
+char lastClockStr[48] = "";
+char lastDateStr[48] = "";
+int colScroll[3] = {0, 0, 0};   // 底部三列标签各自的滚动偏移
+int balScroll = 0;              // 余额数字滚动偏移
+bool balScrollMode = false;     // 余额数字超宽 → 滚动
+unsigned long lastBalScrollMs = 0;
+int deltaScroll = 0;            // 每日变动数字滚动偏移
+bool deltaScrollMode = false;   // 每日变动数字超宽 → 滚动
+unsigned long lastDeltaScrollMs = 0;
+unsigned long lastLocScrollMs = 0;
+bool dsChanged = false;
+bool weatherChanged = false;
+bool italicModel = false;     // 模型名称斜体（上位机独立开关）
+bool italicWeather = false;   // 天气部分斜体：地址 / Today / Tomorrow（上位机独立开关）
+
+const unsigned long HOST_TIMEOUT_MS       = 120UL * 1000UL;
+const unsigned long WIFI_RETRY_MS         = 30UL * 1000UL;
+const unsigned long SELF_FETCH_INTERVAL_MS = 5UL * 60UL * 1000UL;
+
+// ---------------- helpers ----------------
+void ensureDayBase() {
+  if (dsValid && !dayBaseValid) {
+    dayBase = dsValue;
+    dayBaseValid = true;
+  }
+}
+
+// 每天凌晨 2 点把基准重置为当前余额
+void checkDailyBaseReset() {
+  if (!timeSynced || !dsValid || !dayBaseValid) return;
+  time_t now = time(nullptr);
+  struct tm* tm = localtime(&now);
+  if (tm->tm_hour >= 2 && tm->tm_yday != lastResetYday) {
+    lastResetYday = tm->tm_yday;
+    dayBase = dsValue;
+    dsChanged = true;
+    Serial.println("[day] base reset");
+  }
+}
+
+void setupTimeZone() {
+  setenv("TZ", "CST-8", 1);
+  tzset();
+}
+
+void setClock(uint32_t ts) {
+  struct timeval tv;
+  tv.tv_sec = ts;
+  tv.tv_usec = 0;
+  settimeofday(&tv, NULL);
+  timeSynced = true;
+}
+
+// 开机首次 + 每天 0 点对齐一次
+void syncClockIfNeeded(uint32_t ts) {
+  if (ts <= 1600000000) return;
+  bool doSync = !timeSynced;
+  if (timeSynced) {
+    time_t now = time(nullptr);
+    struct tm* tm = localtime(&now);
+    if (tm->tm_hour == 0 && tm->tm_yday != lastSyncDay) doSync = true;
+  }
+  if (doSync) {
+    setClock(ts);
+    time_t now = time(nullptr);
+    struct tm* tm = localtime(&now);
+    lastSyncDay = tm->tm_yday;
+    Serial.println("[clock] synced");
+  }
+}
+
+void connectWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect();
+  delay(100);
+  int n = sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]);
+  for (int i = 0; i < n; i++) {
+    Serial.printf("Trying WiFi [%s] ...\n", WIFI_SSIDS[i]);
+    WiFi.begin(WIFI_SSIDS[i], WIFI_PASS);
+    unsigned long start = millis();
+    while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
+      delay(500);
+      Serial.print(".");
+    }
+    Serial.println();
+    if (WiFi.status() == WL_CONNECTED) {
+      Serial.printf("Connected -> %s\n", WiFi.localIP().toString().c_str());
+      return;
+    }
+    WiFi.disconnect();
+    delay(300);
+  }
+}
+
+void syncTimeNTP() {
+  configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
+  unsigned long start = millis();
+  while (millis() - start < 5000) {
+    if (time(nullptr) > 1600000000) { timeSynced = true; return; }
+    delay(250);
+  }
+  timeSynced = (time(nullptr) > 1600000000);
+}
+
+bool fetchDeepSeekSelf() {
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(12000);
+  client.setBufferSizes(512, 512);
+  const char* host = "api.deepseek.com";
+  if (!client.connect(host, 443)) { dsValid = false; return false; }
+
+  client.print("GET /user/balance HTTP/1.1\r\n");
+  client.printf("Host: %s\r\n", host);
+  client.print("User-Agent: ESP8266\r\n");
+  client.printf("Authorization: Bearer %s\r\n", DEEPSEEK_API_KEY);
+  client.print("Accept: application/json\r\nConnection: close\r\n\r\n");
+
+  String body = "";
+  bool bodyStarted = false;
+  int status = 0;
+  while (client.connected() || client.available()) {
+    if (client.available()) {
+      String line = client.readStringUntil('\n');
+      line.trim();
+      if (!bodyStarted) {
+        if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
+        else if (line.length() == 0) bodyStarted = true;
+      } else body += line;
+    }
+  }
+  client.stop();
+  if (status != 200) { dsValid = false; return false; }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok) { dsValid = false; return false; }
+  JsonArray infos = doc["balance_infos"].as<JsonArray>();
+  if (infos.isNull() || infos.size() == 0) { dsValid = false; return false; }
+  JsonObject first = infos[0].as<JsonObject>();
+  String amt = first["total_balance"] | "0";
+  dsUnit = first["currency"] | "CNY";
+  dsValue = atof(amt.c_str());
+  dsValid = true;
+  dsChanged = true;
+  ensureDayBase();
+  Serial.printf("[self] DeepSeek %s %s\n", amt.c_str(), dsUnit.c_str());
+  return true;
+}
+
+void applyHostJson(const String& json) {
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, json);
+  if (err) {
+    Serial.printf("[serial] bad json len=%d err=%s\n", json.length(), err.c_str());
+    return;
+  }
+  hostOnline = true;
+  lastHostDataMs = millis();
+
+  uint32_t ts = doc["ts"] | 0;
+  syncClockIfNeeded(ts);
+
+  const char* dsAmt = doc["deepseek"]["amount"] | "";   // 注意：不能用 | nullptr（AJ7 会推导成 nullptr_t 重载，恒返回空）
+  if (dsAmt[0]) {
+    float newVal = atof(dsAmt);
+    String newUnit = doc["deepseek"]["unit"] | "CNY";
+    if (!dsValid || newVal != dsValue || newUnit != dsUnit) dsChanged = true;
+    dsValid = true;
+    dsValue = newVal;
+    dsUnit = newUnit;
+    ensureDayBase();
+  }
+
+  const char* model = doc["model"] | "";
+  if (model[0]) {
+    String n = String(model);
+    if (n != dsName) { dsName = n; dsChanged = true; }
+  }
+
+  bool legacy = doc["italic"] | false;          // 兼容旧版单一 italic 字段
+  bool im = doc["italic_model"] | legacy;
+  bool iw = doc["italic_weather"] | legacy;
+  if (im != italicModel) { italicModel = im; dsChanged = true; }
+  if (iw != italicWeather) { italicWeather = iw; weatherChanged = true; }
+
+  JsonArray days = doc["weather"]["days"].as<JsonArray>();
+  if (!days.isNull() && days.size() >= 3) {
+    const char* newDate = days[0]["date"] | "?";
+    if (!weatherValid || strcmp(newDate, wd[0].date) != 0) weatherChanged = true;
+    weatherValid = true;
+    weatherLoc = doc["weather"]["location"] | "";
+    for (unsigned i = 0; i < weatherLoc.length(); i++) {   // 兜底：非 ASCII 字符替换成 ?
+      if ((uint8_t)weatherLoc[i] < 32 || (uint8_t)weatherLoc[i] > 126) weatherLoc[i] = '?';
+    }
+    for (int i = 0; i < 3; i++) {
+      JsonObject d = days[i].as<JsonObject>();
+      const char* dt = d["date"] | "?";
+      const char* cd = d["cond"] | "?";
+      strncpy(wd[i].date, dt, 7); wd[i].date[7] = 0;
+      strncpy(wd[i].cond, cd, 11); wd[i].cond[11] = 0;
+      wd[i].tmax = atof(d["max"] | "0");
+      wd[i].tmin = atof(d["min"] | "0");
+    }
+  } else weatherValid = false;
+
+  Serial.printf("[serial] ok weather=%s\n", weatherValid ? weatherLoc.c_str() : "none");
+}
+
+String serialLine = "";
+void readSerial() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\n') {
+      if (serialLine.length() > 0) {
+        applyHostJson(serialLine);
+        serialLine = "";
+      }
+    } else if (c != '\r') {
+      serialLine += c;
+      if (serialLine.length() > 4096) serialLine = "";
+    }
+  }
+}
+
+// ---------------- rendering ----------------
+void drawBold(const char* s, int x, int y, uint8_t font) {
+  tft.drawString(s, x, y, font);
+  tft.drawString(s, x + 1, y, font);
+}
+
+// 右侧 80px（x 160..240, y 80..152）：每日余额变动（红涨绿跌）
+// 每日变动数字（右 80px）：花几块→到分，几十→到角，几百→到元（均静态居中）；
+// 上千 → 在该带内滚动（sprite 掩膜，SansBold18，不带单位）
+void drawDeltaNumber() {
+  if (!dsValid || !dayBaseValid) return;
+  float delta = dsValue - dayBase;
+  float ad = delta < 0 ? -delta : delta;
+  uint16_t col = TFT_WHITE;
+  if (delta > 0.004f) col = TFT_RED;
+  else if (delta < -0.004f) col = TFT_GREEN;
+
+  char buf[16];
+  if (ad >= 1000.0f) {
+    // 上千 → 滚动
+    snprintf(buf, sizeof(buf), "%.2f", ad);
+    deltaScrollMode = true;
+    tft.setFreeFont(&FreeSansBold18pt7b);
+    int w = tft.textWidth(buf);
+    int unit = w + 24;
+    int off = deltaScroll % unit;
+    locSpr.fillSprite(TFT_BLACK);
+    locSpr.setFreeFont(&FreeSansBold18pt7b);
+    locSpr.setTextDatum(TL_DATUM);
+    locSpr.setTextColor(col);
+    locSpr.drawString(buf, 2 - off, 3);
+    locSpr.drawString(buf, 2 - off + unit, 3);
+    locSpr.pushSprite(160, 113);
+    return;
+  }
+  deltaScrollMode = false;
+  if (ad < 10.0f)       snprintf(buf, sizeof(buf), "%.2f", ad);
+  else if (ad < 100.0f) snprintf(buf, sizeof(buf), "%.1f", ad);
+  else                  snprintf(buf, sizeof(buf), "%.0f", ad);
+  tft.setFreeFont(&FreeSansBold18pt7b);
+  tft.setTextDatum(TC_DATUM);
+  tft.setTextColor(col, TFT_BLACK);
+  tft.drawString(buf, 200, 116);
+}
+
+void drawDayDelta() {
+  tft.setTextDatum(TC_DATUM);
+
+  // DAY：比 DeepSeek 标题（26px 内置字体）小一号，加粗
+  tft.setFreeFont(&FreeSansBold9pt7b);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  tft.drawString("DAY", 200, 83);
+
+  if (!dsValid || !dayBaseValid) return;
+
+  float delta = dsValue - dayBase;
+  uint16_t col = TFT_WHITE;
+  if (delta > 0.004f) col = TFT_RED;
+  else if (delta < -0.004f) col = TFT_GREEN;
+
+  int cx = 200;
+  if (delta > 0.004f) {
+    tft.fillTriangle(cx, 103, cx - 7, 112, cx + 7, 112, col);    // 涨：上三角（缩小）
+  } else if (delta < -0.004f) {
+    tft.fillTriangle(cx, 112, cx - 7, 103, cx + 7, 103, col);    // 跌：下三角（缩小）
+  } else {
+    tft.fillRect(cx - 7, 107, 14, 2, TFT_DARKGREY);              // 无变动
+  }
+
+  drawDeltaNumber();
+}
+
+// 余额数字超宽时：在左 160px 内滚动 "12345.67 CNY"
+void drawBalanceScrolling() {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%.2f %s", dsValue, dsUnit.c_str());
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextFont(6);
+  tft.setTextColor(TFT_GREEN);            // 透明底（自己负责清区）
+  int unit = tft.textWidth(buf, 6) + 40;
+  int off = balScroll % unit;
+  tft.fillRect(0, 110, 160, 48, TFT_BLACK);
+  tft.drawString(buf, 4 - off, 110, 6);
+  tft.drawString(buf, 4 - off + unit, 110, 6);
+  // 右溢部分盖到了 DAY 区 → 清掉并重画
+  tft.fillRect(160, 80, 80, 72, TFT_BLACK);
+  drawDayDelta();
+}
+
+int labelWidth(const char* txt) {
+  if (italicWeather) {
+    tft.setFreeFont(&FreeSansBoldOblique12pt7b);
+    return tft.textWidth(txt);
+  }
+  return tft.textWidth(txt, 4);
+}
+
+void drawColLabel(int col, const char* txt) {
+  tft.setTextDatum(TL_DATUM);   // 静态/滚动都按左上角对齐，否则会沿用上一段的居中基准左移
+  int cx = col * 80;
+  int w = labelWidth(txt);
+  if (w <= 74) {
+    if (italicWeather) {
+      tft.setFreeFont(&FreeSansBoldOblique12pt7b);
+      tft.setTextColor(TFT_WHITE);
+      tft.drawString(txt, cx + 3, 155);   // 斜体上移 8px（该字体 ascent 偏大，实际墨迹低 ~5px）
+    } else {
+      tft.setTextColor(TFT_WHITE);   // 透明背景双画叠加 = 和滚动列一样粗
+      drawBold(txt, cx + 4, 161, 4);
+    }
+    return;
+  }
+  int unit = w + 30;
+  int off = colScroll[col] % unit;
+  // 离屏 sprite 做掩膜：超宽标签在 80×36 内无缝滚动，负坐标被 sprite 自动裁剪
+  locSpr.fillSprite(TFT_BLACK);
+  locSpr.setTextDatum(TL_DATUM);
+  locSpr.setTextColor(TFT_WHITE);
+  if (italicWeather) {
+    locSpr.setFreeFont(&FreeSansBoldOblique12pt7b);
+    locSpr.drawString(txt, 4 - off, 4);        // sprite 顶 151 → 墨迹顶 160（比原来高 8px）
+    locSpr.drawString(txt, 4 - off + unit, 4);
+  } else {
+    locSpr.drawString(txt, 4 - off, 10, 4);
+    locSpr.drawString(txt, 5 - off, 10, 4);
+    locSpr.drawString(txt, 4 - off + unit, 10, 4);
+    locSpr.drawString(txt, 5 - off + unit, 10, 4);
+  }
+  locSpr.pushSprite(cx, 151);
+  tft.fillRect(0, 152, 240, 3, TFT_DARKGREY);  // sprite 盖到了分割线 2，补画
+}
+
+void drawWeatherLabels() {
+  drawColLabel(0, weatherLoc.c_str());
+  drawColLabel(1, "Today");
+  drawColLabel(2, "Tomorrow");
+}
+
+void renderClock() {
+  char t[16], d[24];
+  if (timeSynced) {
+    time_t now = time(nullptr);
+    struct tm* tm = localtime(&now);
+    strftime(t, sizeof(t), "%H:%M:%S", tm);
+    char dt[12];
+    strftime(dt, sizeof(dt), "%Y-%m-%d", tm);
+    const char* WD[] = {"SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"};
+    snprintf(d, sizeof(d), "%s %s", dt, WD[tm->tm_wday]);
+  } else {
+    strcpy(t, "--:--:--");
+    strcpy(d, "---- --");
+  }
+
+  // 无变化快速返回（loop 现在 10ms 一次，避免反复做无谓测量）
+  if (strcmp(t, lastClockStr) == 0 && strcmp(d, lastDateStr) == 0) return;
+
+  // 时间逐位刷新：只重画变化的位
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextFont(6);
+  tft.setTextColor(TFT_WHITE);   // 透明背景：不带黑底，避免盖住上移后的日期
+  int totalW = tft.textWidth(t, 6);
+  int x = 120 - totalW / 2;
+  bool tail = false;
+  for (int i = 0; i < 8; i++) {
+    char ch[2] = { t[i], 0 };
+    int cw = tft.textWidth(ch, 6);
+    if (t[i] != lastClockStr[i]) tail = true;
+    if (tail) {
+      tft.fillRect(x, 0, cw + 2, 40, TFT_BLACK);   // 清到 40 即可，避免盖到上移后的日期
+      tft.drawString(ch, x, 0, 6);
+    }
+    x += cw;
+  }
+
+  // 日期：跨天变化才重画
+  if (strcmp(d, lastDateStr) != 0) {
+    strcpy(lastDateStr, d);
+    tft.fillRect(0, 44, 240, 28, TFT_BLACK);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextFont(4);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.drawString(d, 120, 58, 4);                // 日期星期上移 6px，靠近时间
+    tft.fillRect(0, 72, 240, 3, TFT_DARKGREY);   // 分割线 1（覆盖文字）
+  }
+
+  strcpy(lastClockStr, t);
+}
+
+void renderDeepSeekArea() {
+  tft.fillRect(0, 80, 240, 80, TFT_BLACK);
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextColor(TFT_WHITE, TFT_BLACK);
+  if (italicModel) {
+    tft.setFreeFont(&FreeSansBoldOblique12pt7b);
+    tft.drawString(dsName.c_str(), 4, 76);   // 斜体上移 8px
+  } else {
+    drawBold(dsName.c_str(), 4, 82, 4);
+  }
+  if (dsValid) {
+    float av = dsValue < 0 ? -dsValue : dsValue;
+    char num[16];
+    if (av >= 10000.0f) {
+      // 几万余额 → 左 160px 内滚动（带单位）
+      balScrollMode = true;
+      drawBalanceScrolling();
+    } else {
+      balScrollMode = false;
+      // 几十显示到分，几百到角，几千到元（单位始终带上）
+      if (av < 100.0f)      snprintf(num, sizeof(num), "%.2f", dsValue);
+      else if (av < 1000.0f) snprintf(num, sizeof(num), "%.1f", dsValue);
+      else                   snprintf(num, sizeof(num), "%.0f", dsValue);
+      tft.setTextColor(TFT_GREEN, TFT_BLACK);
+      drawBold(num, 4, 110, 6);
+      int w = tft.textWidth(num, 6);
+      tft.setTextFont(2);
+      tft.setTextColor(TFT_WHITE);   // 透明背景，双画叠加 = 加粗
+      int ux = 8 + w;
+      for (int i = 0; i < (int)dsUnit.length(); i++) {
+        char ch[2] = { dsUnit[i], 0 };
+        drawBold(ch, ux, 132, 2);
+        ux += tft.textWidth(ch, 2) + 3;   // 字母间距 3px
+      }
+    }
+  } else {
+    tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    tft.drawString("N/A", 4, 128, 4);
+  }
+  drawDayDelta();
+  tft.fillRect(0, 152, 240, 3, TFT_DARKGREY);   // 分割线 2（覆盖文字）
+}
+
+void renderWeatherArea() {
+  tft.fillRect(0, 160, 240, 80, TFT_BLACK);
+  if (weatherValid) {
+    drawWeatherLabels();
+    tft.setTextDatum(TC_DATUM);
+    for (int i = 0; i < 3; i++) {
+      int cx = i * 80 + 40;   // 列中心
+      tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+      tft.drawString(wd[i].cond, cx, 187, 4);
+      char tmp[16];
+      snprintf(tmp, sizeof(tmp), "%.0f/%.0f", wd[i].tmax, wd[i].tmin);
+      tft.setTextColor(TFT_CYAN, TFT_BLACK);
+      tft.drawString(tmp, cx, 213, 4);
+    }
+  } else {
+    tft.setTextFont(2);
+    tft.setTextColor(TFT_DARKGREY, TFT_BLACK);
+    tft.drawString("weather N/A", 4, 200, 2);
+  }
+}
+
+void renderAll() {
+  renderDeepSeekArea();
+  renderWeatherArea();
+  lastClockStr[0] = 0;
+  lastDateStr[0] = 0;
+  renderClock();
+}
+
+void setup() {
+  Serial.begin(115200);
+  Serial.setRxBufferSize(1024);
+  delay(200);
+  setupTimeZone();
+
+  tft.init();
+  tft.setRotation(0);
+  tft.fillScreen(TFT_BLACK);
+  locSpr.createSprite(80, 36);   // 加高：斜体上移后需要覆盖 151..186 区域
+
+  renderAll();
+}
+
+void loop() {
+  readSerial();
+
+  unsigned long now = millis();   // 必须在 readSerial 之后取，否则 now < lastHostDataMs 会无符号下溢
+
+  if (hostOnline && now - lastHostDataMs > HOST_TIMEOUT_MS) {
+    hostOnline = false;
+  }
+
+  // 串口静默超过 HOST_TIMEOUT 才回退 WiFi 自查（限频，避免连续 HTTPS 阻塞界面）
+  if (!hostOnline && (now - lastHostDataMs > HOST_TIMEOUT_MS)) {
+    if (WiFi.status() != WL_CONNECTED) {
+      if (now - lastWifiTryMs > WIFI_RETRY_MS) {
+        lastWifiTryMs = now;
+        connectWiFi();
+      }
+    } else {
+      if (!timeSynced) syncTimeNTP();
+      if (now - lastSelfFetchMs >= SELF_FETCH_INTERVAL_MS) {
+        lastSelfFetchMs = now;
+        fetchDeepSeekSelf();
+      }
+    }
+  }
+
+  checkDailyBaseReset();
+
+  if (dsChanged) {
+    dsChanged = false;
+    renderDeepSeekArea();
+  }
+  if (weatherChanged) {
+    weatherChanged = false;
+    renderWeatherArea();
+  }
+
+  if (dsValid && balScrollMode && now - lastBalScrollMs > 30) {
+    lastBalScrollMs = now;
+    balScroll += 1;
+    drawBalanceScrolling();
+  }
+  if (dsValid && dayBaseValid && deltaScrollMode && now - lastDeltaScrollMs > 30) {
+    lastDeltaScrollMs = now;
+    deltaScroll += 1;
+    drawDeltaNumber();
+  }
+
+  if (weatherValid && now - lastLocScrollMs > 30) {
+    lastLocScrollMs = now;
+    const char* labels[3] = {weatherLoc.c_str(), "Today", "Tomorrow"};
+    for (int c = 0; c < 3; c++) {
+      int w = labelWidth(labels[c]);
+      if (w > 74) {
+        int unit = w + 30;
+        colScroll[c] += 1;
+        if (colScroll[c] >= unit) colScroll[c] -= unit;   // 无缝循环
+        drawColLabel(c, labels[c]);
+      }
+    }
+  }
+
+  renderClock();
+  delay(10);
+}

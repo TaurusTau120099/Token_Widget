@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Desktop Token Share 上位机 — 图形界面 (tkinter, Python 标准库)
+
+- 在界面里修改 模型名称 / DeepSeek API Key / 天气城市 / 串口 / 波特率 / 代理
+- 显示选项：模型名称斜体、天气部分斜体（独立开关）、开机自启
+- 点「保存并应用」写入 config.json 并立即生效（不用重启）
+- 后台线程按 server.py 的逻辑抓取数据，通过串口推给 ESP8266
+- 下方日志窗口实时显示推送状态
+
+运行:  python host/gui.py
+"""
+
+import json
+import os
+import queue
+import sys
+import threading
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import server as bridge
+
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+try:
+    import winreg
+except ImportError:
+    winreg = None
+
+try:
+    from serial.tools import list_ports
+except Exception:
+    list_ports = None
+
+LOGQ = queue.Queue()
+WORKER = {"stop": False, "reopen": False}
+
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "DesktopTokenShareHost"
+
+# 配色
+BG = "#eef1f6"
+CARD = "#ffffff"
+BORDER = "#d9dee8"
+ACCENT = "#2563eb"
+ACCENT_D = "#1d4ed8"
+TEXT = "#1f2937"
+MUTED = "#6b7280"
+LOG_BG = "#0f172a"
+LOG_FG = "#cbd5e1"
+FONT = "Microsoft YaHei UI"
+
+
+def _pythonw_exe():
+    exe = sys.executable
+    cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    return cand if os.path.exists(cand) else exe
+
+
+def autostart_enabled():
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            v, _ = winreg.QueryValueEx(k, RUN_NAME)
+            return bool(v)
+    except OSError:
+        return False
+
+
+def set_autostart(enable):
+    if winreg is None:
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if enable:
+                cmd = '"%s" "%s"' % (_pythonw_exe(), os.path.join(HERE, "gui.py"))
+                winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, cmd)
+            else:
+                try:
+                    winreg.DeleteValue(k, RUN_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError as exc:
+        log("[gui] autostart error: %s" % exc)
+        return False
+
+
+def log(msg):
+    LOGQ.put(time.strftime("%H:%M:%S ") + str(msg))
+
+
+class _StdoutToLog:
+    """把 server.py 里 print 出来的日志也转发到界面日志框。"""
+    def write(self, s):
+        s = s.strip()
+        if s:
+            log(s)
+
+    def flush(self):
+        pass
+
+
+def worker_loop():
+    ser = None
+    last_push = 0.0
+    while not WORKER["stop"]:
+        cfg = bridge.CONFIG
+        if ser is None or WORKER["reopen"]:
+            if ser is not None:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                ser = None
+            WORKER["reopen"] = False
+            try:
+                ser = bridge.serial.Serial(cfg["serial_port"], int(cfg["baud"]), timeout=1)
+                log("[host] serial open %s @ %d" % (cfg["serial_port"], int(cfg["baud"])))
+                last_push = 0.0
+            except Exception as exc:
+                log("[host] cannot open %s: %s (retry in 5s)" % (cfg["serial_port"], exc))
+                time.sleep(5)
+                continue
+
+        if time.time() - last_push >= bridge.REFRESH_INTERVAL:
+            last_push = time.time()
+            try:
+                snap = bridge.build_snapshot()
+                line = json.dumps(snap, ensure_ascii=False) + "\n"
+                ser.write(line.encode("utf-8"))
+                ser.flush()
+                ds = snap.get("deepseek", {})
+                w = snap.get("weather", {})
+                log("[host] pushed %dB | %s %s | weather=%s" % (
+                    len(line), ds.get("amount"), ds.get("unit"), w.get("location")))
+            except Exception as exc:
+                log("[host] serial write failed: %s" % exc)
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                ser = None
+        time.sleep(0.2)
+
+
+class App:
+    def __init__(self, root):
+        self.root = root
+        root.title("Desktop Token Share 上位机")
+        root.geometry("680x720")
+        root.minsize(620, 620)
+        root.configure(bg=BG)
+
+        self._setup_style()
+        cfg = bridge.load_config()
+
+        # ── 顶部标题栏 ──
+        head = tk.Frame(root, bg=ACCENT)
+        head.pack(fill="x")
+        tk.Label(head, text="Desktop Token Share", bg=ACCENT, fg="white",
+                 font=(FONT, 15, "bold")).pack(side="left", padx=(16, 0), pady=10)
+        tk.Label(head, text="上位机 · DeepSeek 余额 / 天气 → ESP8266", bg=ACCENT,
+                 fg="#dbeafe", font=(FONT, 9)).pack(side="left", padx=(10, 0), pady=(16, 10))
+
+        body = tk.Frame(root, bg=BG)
+        body.pack(fill="both", expand=True, padx=14, pady=10)
+
+        # ── 卡片：模型与账号 ──
+        inner = self._card(body, "模型与账号")
+        inner.columnconfigure(1, weight=1)
+
+        tk.Label(inner, text="模型名称（屏幕显示）", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=0, column=0, sticky="w", pady=4)
+        self.var_model = tk.StringVar(value=cfg.get("model", "DeepSeek"))
+        ttk.Entry(inner, textvariable=self.var_model).grid(
+            row=0, column=1, sticky="ew", pady=4, padx=(12, 0))
+
+        tk.Label(inner, text="DeepSeek API Key", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=1, column=0, sticky="w", pady=4)
+        krow = tk.Frame(inner, bg=CARD)
+        krow.grid(row=1, column=1, sticky="ew", pady=4, padx=(12, 0))
+        krow.columnconfigure(0, weight=1)
+        self.var_key = tk.StringVar(value=cfg.get("deepseek_key", ""))
+        self.ent_key = ttk.Entry(krow, textvariable=self.var_key, show="*")
+        self.ent_key.grid(row=0, column=0, sticky="ew")
+        self.var_show = tk.BooleanVar(value=False)
+        ttk.Checkbutton(krow, text="显示", variable=self.var_show,
+                        command=self.toggle_key, style="Card.TCheckbutton"
+                        ).grid(row=0, column=1, padx=(8, 0))
+
+        tk.Label(inner, text="天气城市", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=2, column=0, sticky="w", pady=4)
+        crow = tk.Frame(inner, bg=CARD)
+        crow.grid(row=2, column=1, sticky="ew", pady=4, padx=(12, 0))
+        crow.columnconfigure(0, weight=1)
+        self.city_map = {}
+        self.var_city = tk.StringVar(value=cfg.get("city", ""))
+        self.cmb_city = ttk.Combobox(crow, textvariable=self.var_city)
+        self.cmb_city.grid(row=0, column=0, sticky="ew")
+        self.cmb_city.bind("<<ComboboxSelected>>", self.city_selected)
+        self.cmb_city.bind("<Return>", lambda e: self.search_city())
+        ttk.Button(crow, text="搜索", style="Small.TButton",
+                   command=self.search_city).grid(row=0, column=1, padx=(6, 0))
+        tk.Label(crow, text="留空 = IP 定位", bg=CARD, fg=MUTED, font=(FONT, 9)
+                 ).grid(row=0, column=2, padx=(8, 0))
+
+        # ── 卡片：串口连接 ──
+        inner = self._card(body, "串口连接")
+        inner.columnconfigure(1, weight=1)
+
+        tk.Label(inner, text="串口 / 波特率", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=0, column=0, sticky="w", pady=4)
+        prow = tk.Frame(inner, bg=CARD)
+        prow.grid(row=0, column=1, sticky="ew", pady=4, padx=(12, 0))
+        self.var_port = tk.StringVar(value=cfg.get("serial_port", "COM10"))
+        ports = [p.device for p in list_ports.comports()] if list_ports else []
+        if self.var_port.get() not in ports:
+            ports = [self.var_port.get()] + ports
+        ttk.Combobox(prow, textvariable=self.var_port, values=ports, width=10
+                     ).pack(side="left")
+        tk.Label(prow, text="波特率", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).pack(side="left", padx=(16, 6))
+        self.var_baud = tk.StringVar(value=str(cfg.get("baud", 115200)))
+        ttk.Entry(prow, textvariable=self.var_baud, width=9).pack(side="left")
+
+        tk.Label(inner, text="代理", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=1, column=0, sticky="w", pady=4)
+        xrow = tk.Frame(inner, bg=CARD)
+        xrow.grid(row=1, column=1, sticky="ew", pady=4, padx=(12, 0))
+        xrow.columnconfigure(0, weight=1)
+        self.var_proxy = tk.StringVar(value=cfg.get("proxy", ""))
+        ttk.Entry(xrow, textvariable=self.var_proxy).grid(row=0, column=0, sticky="ew")
+        tk.Label(xrow, text="留空 = 直连", bg=CARD, fg=MUTED, font=(FONT, 9)
+                 ).grid(row=0, column=1, padx=(8, 0))
+
+        # ── 卡片：显示选项 ──
+        inner = self._card(body, "显示选项")
+        self.var_italic_model = tk.BooleanVar(value=bool(cfg.get("italic_model", False)))
+        ttk.Checkbutton(inner, text="模型名称斜体", variable=self.var_italic_model,
+                        style="Card.TCheckbutton").pack(side="left")
+        self.var_italic_weather = tk.BooleanVar(value=bool(cfg.get("italic_weather", False)))
+        ttk.Checkbutton(inner, text="天气部分斜体（地址 / Today / Tomorrow）",
+                        variable=self.var_italic_weather,
+                        style="Card.TCheckbutton").pack(side="left", padx=(20, 0))
+        tk.Label(inner, text="（斜体修改后点「保存并应用」生效）", bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side="right")
+
+        inner = tk.Frame(body, bg=CARD)
+        inner.pack(fill="x", pady=(0, 8))
+        inner.configure(highlightbackground=BORDER, highlightthickness=1)
+        pad = tk.Frame(inner, bg=CARD)
+        pad.pack(fill="x", padx=12, pady=8)
+        self.var_autostart = tk.BooleanVar(value=autostart_enabled())
+        ttk.Checkbutton(pad, text="开机自启（登录 Windows 时自动启动本上位机）",
+                        variable=self.var_autostart, command=self.toggle_autostart,
+                        style="Card.TCheckbutton").pack(side="left")
+
+        # ── 操作行 ──
+        act = tk.Frame(body, bg=BG)
+        act.pack(fill="x", pady=(2, 8))
+        ttk.Button(act, text="保存并应用", style="Accent.TButton",
+                   command=self.save).pack(side="left")
+        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送一次" % bridge.REFRESH_INTERVAL)
+        tk.Label(act, textvariable=self.var_status, bg=BG, fg="#16a34a",
+                 font=(FONT, 10)).pack(side="left", padx=(12, 0))
+
+        # ── 日志 ──
+        logf = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        logf.pack(fill="both", expand=True)
+        tk.Label(logf, text="运行日志", bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")
+                 ).pack(anchor="w", padx=12, pady=(6, 2))
+        holder = tk.Frame(logf, bg=CARD)
+        holder.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        self.txt = tk.Text(holder, height=10, state="disabled", wrap="none",
+                           bg=LOG_BG, fg=LOG_FG, font=("Consolas", 9), relief="flat",
+                           padx=8, pady=6, insertbackground=LOG_FG)
+        self.txt.pack(side="left", fill="both", expand=True)
+        sb = ttk.Scrollbar(holder, orient="vertical", command=self.txt.yview)
+        self.txt.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+
+    def _setup_style(self):
+        st = ttk.Style()
+        try:
+            st.theme_use("clam")
+        except tk.TclError:
+            pass
+        st.configure("TEntry", fieldbackground="white", padding=4, borderwidth=1)
+        st.configure("TCombobox", fieldbackground="white", padding=3)
+        st.configure("Card.TCheckbutton", background=CARD, foreground=TEXT, font=(FONT, 10))
+        st.map("Card.TCheckbutton", background=[("active", CARD)])
+        st.configure("Accent.TButton", background=ACCENT, foreground="white",
+                     font=(FONT, 10, "bold"), padding=(16, 7), borderwidth=0)
+        st.map("Accent.TButton",
+               background=[("active", ACCENT_D), ("pressed", ACCENT_D)])
+        st.configure("Small.TButton", font=(FONT, 9), padding=(8, 3))
+
+    def _card(self, parent, title):
+        outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        outer.pack(fill="x", pady=(0, 10))
+        tk.Label(outer, text=title, bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")
+                 ).pack(anchor="w", padx=12, pady=(8, 2))
+        inner = tk.Frame(outer, bg=CARD)
+        inner.pack(fill="x", padx=12, pady=(0, 10))
+        return inner
+
+    def toggle_key(self):
+        self.ent_key.configure(show="" if self.var_show.get() else "*")
+
+    def search_city(self):
+        q = self.var_city.get().strip()
+        if not q:
+            return
+        log("[gui] 正在搜索城市: %s ..." % q)
+        threading.Thread(target=self._do_city_search, args=(q,), daemon=True).start()
+
+    def _do_city_search(self, q):
+        try:
+            res = bridge.geocode_search(q, 10)
+        except Exception as exc:
+            log("[gui] city search failed: %s" % exc)
+            res = []
+        self.root.after(0, lambda: self._show_city_results(q, res))
+
+    def _show_city_results(self, q, res):
+        self.city_map = {}
+        vals = []
+        for r in res:
+            parts = [r.get("name", "")]
+            if r.get("admin1"):
+                parts.append(r["admin1"])
+            if r.get("country"):
+                parts.append(r["country"])
+            disp = " · ".join(p for p in parts if p)
+            if disp in self.city_map:
+                continue
+            self.city_map[disp] = r.get("name", q)
+            vals.append(disp)
+        if not vals:
+            log("[gui] 没找到城市: %s" % q)
+            messagebox.showinfo("搜索城市", "没有找到「%s」\n试试中文或英文写法（如 上海 / Shanghai）" % q)
+            return
+        self.cmb_city.configure(values=vals)
+        self.cmb_city.set(vals[0])
+        self.city_selected()   # 默认选第一个，规范化为简短名称
+        log("[gui] 找到 %d 个候选，可点下拉箭头换一个（选好后点「保存并应用」）" % len(vals))
+
+    def city_selected(self, event=None):
+        disp = self.cmb_city.get()
+        name = self.city_map.get(disp)
+        if name:
+            self.var_city.set(name)
+            log("[gui] 已选城市: %s" % disp)
+
+    def toggle_autostart(self):
+        want = self.var_autostart.get()
+        if set_autostart(want):
+            log("[gui] 开机自启: %s" % ("已开启" if want else "已关闭"))
+        else:
+            self.var_autostart.set(not want)
+            messagebox.showerror("错误", "设置开机自启失败")
+
+    def pump(self):
+        try:
+            while True:
+                msg = LOGQ.get_nowait()
+                self.txt.configure(state="normal")
+                self.txt.insert("end", msg + "\n")
+                self.txt.see("end")
+                self.txt.configure(state="disabled")
+        except queue.Empty:
+            pass
+        self.root.after(200, self.pump)
+
+    def save(self):
+        try:
+            baud = int(self.var_baud.get().strip() or "115200")
+        except ValueError:
+            messagebox.showerror("错误", "波特率必须是数字")
+            return
+        model = self.var_model.get().strip() or "DeepSeek"
+        if len(model) > 12:
+            messagebox.showerror("错误", "模型名称最多 12 个字符")
+            return
+        cfg = {
+            "serial_port": self.var_port.get().strip() or "COM10",
+            "baud": baud,
+            "proxy": self.var_proxy.get().strip(),
+            "deepseek_key": self.var_key.get().strip(),
+            "city": self.var_city.get().strip(),
+            "model": model,
+            "italic_model": bool(self.var_italic_model.get()),
+            "italic_weather": bool(self.var_italic_weather.get()),
+        }
+        try:
+            with open(bridge.CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+        except Exception as exc:
+            messagebox.showerror("错误", "保存配置失败: %s" % exc)
+            return
+
+        bridge.CONFIG.update(cfg)
+        bridge.OPENER = bridge.make_opener(cfg["proxy"])
+        bridge.CACHE["deepseek"] = (0.0, {"amount": None, "unit": None})
+        bridge.CACHE["weather"] = (0.0, {"location": None, "days": []})
+        WORKER["reopen"] = True
+        log("[gui] 配置已保存，重新连接并刷新数据…")
+        self.var_status.set("● 已保存，重新连接中…")
+        self.root.after(1500, lambda: self.var_status.set(
+            "● 运行中 · 每 %d 秒推送一次" % bridge.REFRESH_INTERVAL))
+
+
+def main():
+    if bridge.serial is None:
+        print("pyserial not installed. Run: pip install pyserial")
+        return
+
+    sys.stdout = _StdoutToLog()
+    sys.stderr = _StdoutToLog()
+
+    bridge.CONFIG = bridge.load_config()
+    bridge.OPENER = bridge.make_opener(bridge.CONFIG["proxy"])
+
+    root = tk.Tk()
+    app = App(root)
+
+    t = threading.Thread(target=worker_loop, daemon=True)
+    t.start()
+
+    def on_close():
+        WORKER["stop"] = True
+        root.destroy()
+
+    root.protocol("WM_DELETE_WINDOW", on_close)
+    root.after(200, app.pump)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

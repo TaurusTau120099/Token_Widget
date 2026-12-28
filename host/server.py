@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""PC host bridge ("上位机") for the ESP8266 desk-widget — SERIAL mode.
+
+Fetches DeepSeek balance and 3-day weather (yesterday / today / tomorrow) and
+pushes the combined JSON to the ESP8266 over serial (COM10) every 60s.
+
+Fetch schedule (to reduce network overhead):
+  - DeepSeek: cached, refreshed every 5 minutes.
+  - Weather:  cached, refreshed every 4 hours.
+  - The pushed `ts` is fresh each cycle (used by the ESP8266 for its
+    once-a-day midnight clock alignment).
+
+Weather uses Open-Meteo (free, no key). Location comes from the "city" config
+if set (geocoded), otherwise from IP geolocation (direct connection so the VPN
+proxy does not skew it).
+
+Python 3 stdlib + pyserial. Run directly:  python server.py
+"""
+
+import json
+import os
+import time
+import urllib.request
+import urllib.parse
+
+try:
+    import serial
+except ImportError:
+    serial = None
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+
+REFRESH_INTERVAL = 10          # push interval (seconds)
+DEEPSEEK_TTL = 5 * 60          # 5 minutes
+WEATHER_TTL = 4 * 3600         # 4 hours
+REQUEST_TIMEOUT = 20
+
+DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
+IP_LOOKUP_URL = "http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon"
+GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
+GEOCODING_GET_URL = "https://geocoding-api.open-meteo.com/v1/get"
+WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
+
+DEFAULT_CONFIG = {
+    "serial_port": "COM10",
+    "baud": 115200,
+    "proxy": "",
+    "deepseek_key": "",
+    "city": "",
+    "model": "DeepSeek",
+    "italic_model": False,
+    "italic_weather": False,
+}
+
+CONFIG = dict(DEFAULT_CONFIG)
+OPENER = None
+
+# caches: key -> (last_fetch_ts, data)
+CACHE = {"deepseek": (0.0, {"amount": None, "unit": None}),
+         "weather": (0.0, {"location": None, "days": []})}
+
+
+def load_config():
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        print("[fatal] config file not found: %s" % CONFIG_PATH)
+        print("        copy host/config.example.json to host/config.json and fill in your keys.")
+        raise SystemExit(1)
+    except Exception as exc:
+        print("[fatal] cannot read config %s: %s" % (CONFIG_PATH, exc))
+        raise SystemExit(1)
+
+    cfg = dict(DEFAULT_CONFIG)
+    if isinstance(raw, dict):
+        cfg.update(raw)
+    cfg["serial_port"] = str(cfg.get("serial_port") or "COM10").strip()
+    try:
+        cfg["baud"] = int(cfg.get("baud") or 115200)
+    except (TypeError, ValueError):
+        cfg["baud"] = 115200
+    cfg["proxy"] = str(cfg.get("proxy") or "").strip()
+    cfg["deepseek_key"] = str(cfg.get("deepseek_key") or "").strip()
+    cfg["city"] = str(cfg.get("city") or "").strip()
+    cfg["model"] = str(cfg.get("model") or "DeepSeek").strip() or "DeepSeek"
+    # 斜体开关：italic_model / italic_weather 独立；兼容旧版单一 "italic" 键
+    legacy = raw.get("italic") if isinstance(raw, dict) else None
+    if isinstance(raw, dict):
+        if "italic_model" not in raw and legacy is not None:
+            cfg["italic_model"] = legacy
+        if "italic_weather" not in raw and legacy is not None:
+            cfg["italic_weather"] = legacy
+    cfg["italic_model"] = bool(cfg.get("italic_model", False))
+    cfg["italic_weather"] = bool(cfg.get("italic_weather", False))
+    return cfg
+
+
+def make_opener(proxy):
+    if proxy:
+        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        return urllib.request.build_opener(handler)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def http_get_json(url, headers=None, retries=3):
+    last = None
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=headers or {}, method="GET")
+            with OPENER.open(req, timeout=REQUEST_TIMEOUT) as resp:
+                raw = resp.read()
+            return json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            last = exc
+            if attempt < retries - 1:
+                time.sleep(2 * (attempt + 1))
+    raise last
+
+
+def fetch_deepseek():
+    key = CONFIG.get("deepseek_key") or ""
+    if not key:
+        return {"amount": None, "unit": None}
+    try:
+        data = http_get_json(
+            DEEPSEEK_BALANCE_URL,
+            {"Authorization": "Bearer " + key, "Accept": "application/json"},
+        )
+        first = data["balance_infos"][0]
+        return {"amount": str(first["total_balance"]), "unit": first.get("currency")}
+    except Exception as exc:
+        print("[refresh] deepseek failed: %s" % exc, flush=True)
+        return {"amount": None, "unit": None}
+
+
+def geocode_search(query, count=10):
+    """城市搜索：返回候选列表 [{name, admin1, country, lat, lon}, ...]（中英文均可）。"""
+    url = ("%s?name=%s&count=%d&language=zh&format=json"
+           % (GEOCODING_URL, urllib.parse.quote(query), count))
+    data = http_get_json(url)
+    out = []
+    for r in (data.get("results") or []):
+        out.append({
+            "name": r.get("name", ""),
+            "admin1": r.get("admin1", ""),
+            "country": r.get("country", ""),
+            "lat": r.get("latitude"),
+            "lon": r.get("longitude"),
+        })
+    return out
+
+
+def to_ascii(s):
+    """屏幕只有 ASCII 字库：弯引号转直引号，其余非 ASCII 字符替换为 ?。"""
+    s = (s or "").replace("’", "'").replace("‘", "'").replace("“", '"').replace("”", '"')
+    return "".join(ch if 32 <= ord(ch) < 127 else "?" for ch in s)
+
+
+def get_location():
+    city = CONFIG.get("city") or ""
+    if city:
+        try:
+            url = ("%s?name=%s&count=1&language=zh&format=json"
+                   % (GEOCODING_URL, urllib.parse.quote(city)))
+            data = http_get_json(url)
+            r = data["results"][0]
+            lat, lon = r["latitude"], r["longitude"]
+            disp = r.get("name", city)        # 中文名（给日志/回退用）
+            rid = r.get("id")
+            if rid is not None:
+                try:
+                    # 按 id 取英文名用于屏幕显示（固件仅 ASCII 字库，例如 西安 → Xi'an）
+                    en = http_get_json("%s?id=%s&language=en" % (GEOCODING_GET_URL, rid))
+                    if en.get("name"):
+                        disp = en["name"]
+                except Exception as exc:
+                    print("[weather] en name lookup failed: %s" % exc, flush=True)
+            return lat, lon, to_ascii(disp)
+        except Exception as exc:
+            print("[weather] geocoding failed: %s" % exc, flush=True)
+    try:
+        data = http_get_json(IP_LOOKUP_URL)
+        if data.get("status") == "success":
+            name = data.get("city") or data.get("regionName") or "?"
+            return data["lat"], data["lon"], to_ascii(name)
+    except Exception as exc:
+        print("[weather] ip lookup failed: %s" % exc, flush=True)
+    return None
+
+
+def weather_label(code):
+    if code == 0:
+        return "Sun"
+    if code == 1:
+        return "Clr"
+    if code == 2:
+        return "PCld"
+    if code == 3:
+        return "Cld"
+    if code in (45, 48):
+        return "Fog"
+    if 51 <= code <= 57:
+        return "Drzl"
+    if 61 <= code <= 67:
+        return "Rain"
+    if 71 <= code <= 77:
+        return "Snow"
+    if 80 <= code <= 82:
+        return "Shwr"
+    if 85 <= code <= 86:
+        return "Snow"
+    if 95 <= code <= 99:
+        return "Strm"
+    return "?"
+
+
+def fetch_weather():
+    empty = {"location": None, "days": []}
+    loc = get_location()
+    if loc is None:
+        return empty
+    lat, lon, name = loc
+    try:
+        url = ("%s?latitude=%.4f&longitude=%.4f"
+               "&daily=temperature_2m_max,temperature_2m_min,weathercode"
+               "&timezone=auto&past_days=1&forecast_days=2" % (WEATHER_URL, lat, lon))
+        data = http_get_json(url)
+        daily = data["daily"]
+        times = daily["time"]
+        tmax = daily["temperature_2m_max"]
+        tmin = daily["temperature_2m_min"]
+        codes = daily["weathercode"]
+        days = []
+        for i in range(len(times)):
+            days.append({
+                "date": times[i][5:],
+                "cond": weather_label(int(codes[i])),
+                "max": str(round(float(tmax[i]))),
+                "min": str(round(float(tmin[i]))),
+            })
+        return {"location": name, "days": days}
+    except Exception as exc:
+        print("[weather] forecast failed: %s" % exc, flush=True)
+        return empty
+
+
+def cached(key, ttl, fetcher):
+    now = time.time()
+    ts, data = CACHE[key]
+    if now - ts > ttl:
+        try:
+            data = fetcher()
+            CACHE[key] = (now, data)   # 只在成功时更新缓存，失败下次重试
+        except Exception as exc:
+            print("[cache] %s fetch error: %s" % (key, exc), flush=True)
+    return data
+
+
+def build_snapshot():
+    return {
+        "ok": True,
+        "ts": int(time.time()),
+        "model": CONFIG.get("model") or "DeepSeek",
+        "italic_model": bool(CONFIG.get("italic_model", False)),
+        "italic_weather": bool(CONFIG.get("italic_weather", False)),
+        "deepseek": cached("deepseek", DEEPSEEK_TTL, fetch_deepseek),
+        "weather": cached("weather", WEATHER_TTL, fetch_weather),
+    }
+
+
+def main():
+    global CONFIG, OPENER
+    if serial is None:
+        print("[fatal] pyserial not installed. Run:  pip install pyserial")
+        raise SystemExit(1)
+
+    CONFIG = load_config()
+    OPENER = make_opener(CONFIG["proxy"])
+
+    ser = None
+    while True:
+        if ser is None:
+            try:
+                ser = serial.Serial(CONFIG["serial_port"], CONFIG["baud"], timeout=1)
+                print("[host] serial open %s @ %d" % (CONFIG["serial_port"], CONFIG["baud"]),
+                      flush=True)
+            except Exception as exc:
+                print("[host] cannot open %s: %s (retry in 5s)"
+                      % (CONFIG["serial_port"], exc), flush=True)
+                time.sleep(5)
+                continue
+
+        try:
+            line = json.dumps(build_snapshot(), ensure_ascii=False) + "\n"
+            ser.write(line.encode("utf-8"))
+            ser.flush()
+            print("[host] pushed %d bytes" % len(line), flush=True)
+        except Exception as exc:
+            print("[host] serial write failed: %s" % exc, flush=True)
+            try:
+                ser.close()
+            except Exception:
+                pass
+            ser = None
+            continue
+
+        time.sleep(REFRESH_INTERVAL)
+
+
+if __name__ == "__main__":
+    main()
