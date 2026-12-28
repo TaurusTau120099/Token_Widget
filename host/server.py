@@ -34,7 +34,8 @@ CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 REFRESH_INTERVAL = 10          # push interval (seconds)
 DEEPSEEK_TTL = 5 * 60          # 5 minutes
 WEATHER_TTL = 4 * 3600         # 4 hours
-REQUEST_TIMEOUT = 20
+REQUEST_TIMEOUT = 10
+FAIL_RETRY = 30        # 抓取失败后多久再试（秒）
 
 DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 IP_LOOKUP_URL = "http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon"
@@ -104,7 +105,7 @@ def make_opener(proxy):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def http_get_json(url, headers=None, retries=3):
+def http_get_json(url, headers=None, retries=2):
     last = None
     for attempt in range(retries):
         try:
@@ -115,7 +116,7 @@ def http_get_json(url, headers=None, retries=3):
         except Exception as exc:
             last = exc
             if attempt < retries - 1:
-                time.sleep(2 * (attempt + 1))
+                time.sleep(1)
     raise last
 
 
@@ -246,15 +247,33 @@ def fetch_weather():
         return empty
 
 
+def _is_good(key, d):
+    """判断抓取结果是否有效（fetcher 失败时会返回空值而不是抛异常）。"""
+    if not isinstance(d, dict):
+        return False
+    if key == "deepseek":
+        return bool(d.get("amount"))
+    if key == "weather":
+        return bool(d.get("days"))
+    return True
+
+
 def cached(key, ttl, fetcher):
     now = time.time()
     ts, data = CACHE[key]
     if now - ts > ttl:
         try:
-            data = fetcher()
-            CACHE[key] = (now, data)   # 只在成功时更新缓存，失败下次重试
+            new = fetcher()
         except Exception as exc:
             print("[cache] %s fetch error: %s" % (key, exc), flush=True)
+            new = None
+        if _is_good(key, new):
+            CACHE[key] = (now, new)
+            data = new
+        else:
+            # 抓取失败：保留旧数据，FAIL_RETRY 秒后重试（不能按整 TTL 缓存失败）
+            CACHE[key] = (now - ttl + FAIL_RETRY, data)
+            print("[cache] %s 抓取失败，%d 秒后重试（保留旧值）" % (key, FAIL_RETRY), flush=True)
     return data
 
 

@@ -60,9 +60,13 @@ void ensureDayBase() {
   }
 }
 
-// 每天凌晨 2 点把基准重置为当前余额
+// 每天凌晨 2 点把基准重置为当前余额（loop 10ms 一次，节流到 1s 检查一次）
 void checkDailyBaseReset() {
   if (!timeSynced || !dsValid || !dayBaseValid) return;
+  static unsigned long lastCheckMs = 0;
+  unsigned long ms = millis();
+  if (ms - lastCheckMs < 1000) return;
+  lastCheckMs = ms;
   time_t now = time(nullptr);
   struct tm* tm = localtime(&now);
   if (tm->tm_hour >= 2 && tm->tm_yday != lastResetYday) {
@@ -143,7 +147,7 @@ bool fetchDeepSeekSelf() {
   client.setTimeout(12000);
   client.setBufferSizes(512, 512);
   const char* host = "api.deepseek.com";
-  if (!client.connect(host, 443)) { dsValid = false; return false; }
+  if (!client.connect(host, 443)) return false;   // 失败保留上次有效值，不抹成 N/A
 
   client.print("GET /user/balance HTTP/1.1\r\n");
   client.printf("Host: %s\r\n", host);
@@ -165,12 +169,12 @@ bool fetchDeepSeekSelf() {
     }
   }
   client.stop();
-  if (status != 200) { dsValid = false; return false; }
+  if (status != 200) return false;
 
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok) { dsValid = false; return false; }
+  if (deserializeJson(doc, body) != DeserializationError::Ok) return false;
   JsonArray infos = doc["balance_infos"].as<JsonArray>();
-  if (infos.isNull() || infos.size() == 0) { dsValid = false; return false; }
+  if (infos.isNull() || infos.size() == 0) return false;
   JsonObject first = infos[0].as<JsonObject>();
   String amt = first["total_balance"] | "0";
   dsUnit = first["currency"] | "CNY";
@@ -220,23 +224,35 @@ void applyHostJson(const String& json) {
 
   JsonArray days = doc["weather"]["days"].as<JsonArray>();
   if (!days.isNull() && days.size() >= 3) {
-    const char* newDate = days[0]["date"] | "?";
-    if (!weatherValid || strcmp(newDate, wd[0].date) != 0) weatherChanged = true;
-    weatherValid = true;
-    weatherLoc = doc["weather"]["location"] | "";
-    for (unsigned i = 0; i < weatherLoc.length(); i++) {   // 兜底：非 ASCII 字符替换成 ?
-      if ((uint8_t)weatherLoc[i] < 32 || (uint8_t)weatherLoc[i] > 126) weatherLoc[i] = '?';
+    // 全字段比对：地址 / 日期 / 天气类型 / 温度任一变化都触发重绘
+    bool diff = !weatherValid;
+    String newLoc = doc["weather"]["location"] | "";
+    for (unsigned i = 0; i < newLoc.length(); i++) {   // 兜底：非 ASCII 字符替换成 ?
+      if ((uint8_t)newLoc[i] < 32 || (uint8_t)newLoc[i] > 126) newLoc[i] = '?';
     }
+    if (newLoc != weatherLoc) diff = true;
+    WeatherDay nwd[3];
     for (int i = 0; i < 3; i++) {
       JsonObject d = days[i].as<JsonObject>();
       const char* dt = d["date"] | "?";
       const char* cd = d["cond"] | "?";
-      strncpy(wd[i].date, dt, 7); wd[i].date[7] = 0;
-      strncpy(wd[i].cond, cd, 11); wd[i].cond[11] = 0;
-      wd[i].tmax = atof(d["max"] | "0");
-      wd[i].tmin = atof(d["min"] | "0");
+      strncpy(nwd[i].date, dt, 7); nwd[i].date[7] = 0;
+      strncpy(nwd[i].cond, cd, 11); nwd[i].cond[11] = 0;
+      nwd[i].tmax = atof(d["max"] | "0");
+      nwd[i].tmin = atof(d["min"] | "0");
+      if (strcmp(nwd[i].date, wd[i].date) != 0 || strcmp(nwd[i].cond, wd[i].cond) != 0 ||
+          nwd[i].tmax != wd[i].tmax || nwd[i].tmin != wd[i].tmin) diff = true;
     }
-  } else weatherValid = false;
+    if (diff) {
+      weatherLoc = newLoc;
+      for (int i = 0; i < 3; i++) wd[i] = nwd[i];
+      weatherChanged = true;
+    }
+    weatherValid = true;
+  } else {
+    if (weatherValid) weatherChanged = true;   // 有效→无效也要触发重绘（显示 N/A）
+    weatherValid = false;
+  }
 
   Serial.printf("[serial] ok weather=%s\n", weatherValid ? weatherLoc.c_str() : "none");
 }

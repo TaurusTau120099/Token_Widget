@@ -35,6 +35,7 @@ except Exception:
     list_ports = None
 
 LOGQ = queue.Queue()
+UIQ = queue.Queue()   # 跨线程 → 主线程的 UI 事件（如城市搜索结果），在 pump 里消费
 WORKER = {"stop": False, "reopen": False}
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -324,7 +325,7 @@ class App:
         except Exception as exc:
             log("[gui] city search failed: %s" % exc)
             res = []
-        self.root.after(0, lambda: self._show_city_results(q, res))
+        UIQ.put(("city_results", q, res))   # tkinter 不允许子线程直接操作控件
 
     def _show_city_results(self, q, res):
         self.city_map = {}
@@ -374,6 +375,13 @@ class App:
                 self.txt.configure(state="disabled")
         except queue.Empty:
             pass
+        try:
+            while True:
+                kind, a, b = UIQ.get_nowait()
+                if kind == "city_results":
+                    self._show_city_results(a, b)
+        except queue.Empty:
+            pass
         self.root.after(200, self.pump)
 
     def save(self):
@@ -382,9 +390,15 @@ class App:
         except ValueError:
             messagebox.showerror("错误", "波特率必须是数字")
             return
+        if not (300 <= baud <= 2000000):
+            messagebox.showerror("错误", "波特率需在 300 ~ 2000000 之间")
+            return
         model = self.var_model.get().strip() or "DeepSeek"
         if len(model) > 12:
             messagebox.showerror("错误", "模型名称最多 12 个字符")
+            return
+        if any(not (32 <= ord(c) < 127) for c in model):
+            messagebox.showerror("错误", "模型名称只能用英文/数字等 ASCII 字符（屏幕字库限制）")
             return
         cfg = {
             "serial_port": self.var_port.get().strip() or "COM10",
@@ -422,7 +436,14 @@ def main():
     sys.stdout = _StdoutToLog()
     sys.stderr = _StdoutToLog()
 
-    bridge.CONFIG = bridge.load_config()
+    try:
+        bridge.CONFIG = bridge.load_config()
+    except SystemExit:
+        r = tk.Tk()
+        r.withdraw()
+        messagebox.showerror(
+            "错误", "找不到或无法读取 host/config.json\n请把 config.example.json 复制为 config.json 并填写")
+        return
     bridge.OPENER = bridge.make_opener(bridge.CONFIG["proxy"])
 
     root = tk.Tk()
