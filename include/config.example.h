@@ -9,3 +9,7 @@ const char* WIFI_PASS = "your_password";
 
 // ---- DeepSeek ----
 const char* DEEPSEEK_API_KEY = "sk-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
+
+// ---- 8266 自行联网（上位机关闭时）----
+// 天气城市（英文，如 "Shanghai" / "Xi'an"）；留空 = 用 IP 定位
+const char* SELF_CITY = "Shanghai";

@@ -51,6 +51,8 @@ bool italicWeather = false;   // 天气部分斜体：地址 / Today / Tomorrow�
 const unsigned long HOST_TIMEOUT_MS       = 120UL * 1000UL;
 const unsigned long WIFI_RETRY_MS         = 30UL * 1000UL;
 const unsigned long SELF_FETCH_INTERVAL_MS = 5UL * 60UL * 1000UL;
+const unsigned long WEATHER_SELF_INTERVAL_MS = 4UL * 3600UL * 1000UL;
+unsigned long lastWeatherSelfMs = 0;
 
 // ---------------- helpers ----------------
 void ensureDayBase() {
@@ -135,7 +137,13 @@ void syncTimeNTP() {
   configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
   unsigned long start = millis();
   while (millis() - start < 5000) {
-    if (time(nullptr) > 1600000000) { timeSynced = true; return; }
+    if (time(nullptr) > 1600000000) {
+      timeSynced = true;
+      time_t t = time(nullptr);
+      struct tm* tm = localtime(&t);
+      lastSyncDay = tm->tm_yday;
+      return;
+    }
     delay(250);
   }
   timeSynced = (time(nullptr) > 1600000000);
@@ -183,6 +191,196 @@ bool fetchDeepSeekSelf() {
   dsChanged = true;
   ensureDayBase();
   Serial.printf("[self] DeepSeek %s %s\n", amt.c_str(), dsUnit.c_str());
+  return true;
+}
+
+// ---------- 8266 自行联网：天气自取（上位机关闭时） ----------
+
+String urlEncode(const char* s) {
+  String out;
+  const char* hex = "0123456789ABCDEF";
+  for (; *s; s++) {
+    char c = *s;
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+        c == '-' || c == '_' || c == '.' || c == '~') {
+      out += c;
+    } else {
+      out += '%';
+      out += hex[(uint8_t)c >> 4];
+      out += hex[(uint8_t)c & 0x0F];
+    }
+  }
+  return out;
+}
+
+// WMO 天气代码 → 短标签（与上位机保持一致）
+const char* weatherLabelSelf(int code) {
+  if (code == 0) return "Sun";
+  if (code == 1) return "Clr";
+  if (code == 2) return "PCld";
+  if (code == 3) return "Cld";
+  if (code == 45 || code == 48) return "Fog";
+  if (code >= 51 && code <= 57) return "Drzl";
+  if (code >= 61 && code <= 67) return "Rain";
+  if (code >= 71 && code <= 77) return "Snow";
+  if (code >= 80 && code <= 82) return "Shwr";
+  if (code == 85 || code == 86) return "Snow";
+  if (code >= 95 && code <= 99) return "Strm";
+  return "?";
+}
+
+template <typename ClientT>
+bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path, String& body) {
+  if (!c.connect(host, port)) return false;
+  c.print("GET ");
+  c.print(path);
+  c.print(" HTTP/1.0\r\n");   // 1.0：避免服务器用 chunked 编码（我们的极简读取器不解析 chunk）
+  c.printf("Host: %s\r\n", host);
+  c.print("User-Agent: ESP8266\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+  body = "";
+  bool bodyStarted = false;
+  int status = 0;
+  while (c.connected() || c.available()) {
+    if (c.available()) {
+      String line = c.readStringUntil('\n');
+      line.trim();
+      if (!bodyStarted) {
+        if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
+        else if (line.length() == 0) bodyStarted = true;
+      } else body += line;
+    }
+  }
+  c.stop();
+  return status == 200;
+}
+
+bool httpsGetSelf(const char* host, const String& path, String& body) {
+  WiFiClientSecure c;
+  c.setInsecure();
+  c.setTimeout(12000);
+  c.setBufferSizes(512, 512);
+  return httpGetVia(c, host, 443, path, body);
+}
+
+bool httpGetPlain(const char* host, const String& path, String& body) {
+  WiFiClient c;
+  c.setTimeout(8000);
+  return httpGetVia(c, host, 80, path, body);
+}
+
+// 8266 自行获取三天天气：SELF_CITY（英文）→ 地理编码；留空 → IP 定位；再查 Open-Meteo 预报
+bool fetchWeatherSelf() {
+  float lat = 0, lon = 0;
+  char locName[24];
+  locName[0] = 0;
+
+  if (SELF_CITY[0]) {
+    String path = String("/v1/search?name=") + urlEncode(SELF_CITY) +
+                  "&count=1&language=en&format=json";
+    String body;
+    if (!httpsGetSelf("geocoding-api.open-meteo.com", path, body)) {
+      Serial.println("[self] wx fail: geocode http");
+      return false;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok) {
+      Serial.println("[self] wx fail: geocode json");
+      return false;
+    }
+    JsonArray res = doc["results"].as<JsonArray>();
+    if (res.isNull() || res.size() == 0) {
+      Serial.println("[self] wx fail: geocode empty");
+      return false;
+    }
+    lat = res[0]["latitude"].as<float>();
+    lon = res[0]["longitude"].as<float>();
+    const char* nm = res[0]["name"] | "";
+    strncpy(locName, nm, sizeof(locName) - 1);
+    locName[sizeof(locName) - 1] = 0;
+  } else {
+    String body;
+    if (!httpGetPlain("ip-api.com", "/json/?fields=status,city,lat,lon", body)) {
+      Serial.println("[self] wx fail: ipgeo http");
+      return false;
+    }
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok) {
+      Serial.println("[self] wx fail: ipgeo json");
+      return false;
+    }
+    if (strcmp(doc["status"] | "", "success") != 0) {
+      Serial.println("[self] wx fail: ipgeo status");
+      return false;
+    }
+    lat = doc["lat"].as<float>();
+    lon = doc["lon"].as<float>();
+    const char* nm = doc["city"] | "";
+    strncpy(locName, nm, sizeof(locName) - 1);
+    locName[sizeof(locName) - 1] = 0;
+  }
+  if (lat == 0 && lon == 0) {
+    Serial.println("[self] wx fail: latlon");
+    return false;
+  }
+
+  String path = String("/v1/forecast?latitude=") + String(lat, 4) +
+                "&longitude=" + String(lon, 4) +
+                "&daily=temperature_2m_max,temperature_2m_min,weathercode"
+                "&timezone=auto&past_days=1&forecast_days=2";
+  String body;
+  if (!httpsGetSelf("api.open-meteo.com", path, body)) {
+    Serial.println("[self] wx fail: forecast http");
+    return false;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok) {
+    Serial.printf("[self] wx fail: forecast json (%d) %.80s\n", body.length(), body.c_str());
+    return false;
+  }
+  JsonObject daily = doc["daily"].as<JsonObject>();
+  JsonArray times = daily["time"].as<JsonArray>();
+  JsonArray tmax = daily["temperature_2m_max"].as<JsonArray>();
+  JsonArray tmin = daily["temperature_2m_min"].as<JsonArray>();
+  JsonArray codes = daily["weathercode"].as<JsonArray>();
+  if (times.isNull() || times.size() < 3 || tmax.isNull() || tmin.isNull() || codes.isNull()) {
+    Serial.println("[self] wx fail: forecast parse");
+    return false;
+  }
+
+  String newLoc = String(locName);
+  for (unsigned i = 0; i < newLoc.length(); i++) {
+    if ((uint8_t)newLoc[i] < 32 || (uint8_t)newLoc[i] > 126) newLoc[i] = '?';
+  }
+
+  WeatherDay nwd[3];
+  for (int i = 0; i < 3; i++) {
+    const char* dt = times[i] | "";
+    int len = strlen(dt);
+    const char* mmdd = (len >= 10) ? dt + 5 : dt;   // "2026-12-28" → "12-28"
+    strncpy(nwd[i].date, mmdd, 7);
+    nwd[i].date[7] = 0;
+    int code = codes[i] | -1;
+    const char* cd = weatherLabelSelf(code);
+    strncpy(nwd[i].cond, cd, 11);
+    nwd[i].cond[11] = 0;
+    nwd[i].tmax = tmax[i] | 0.0f;
+    nwd[i].tmin = tmin[i] | 0.0f;
+  }
+
+  bool diff = !weatherValid;
+  if (newLoc != weatherLoc) diff = true;
+  for (int i = 0; i < 3; i++) {
+    if (strcmp(nwd[i].date, wd[i].date) != 0 || strcmp(nwd[i].cond, wd[i].cond) != 0 ||
+        nwd[i].tmax != wd[i].tmax || nwd[i].tmin != wd[i].tmin) diff = true;
+  }
+  if (diff) {
+    weatherLoc = newLoc;
+    for (int i = 0; i < 3; i++) wd[i] = nwd[i];
+    weatherChanged = true;
+  }
+  weatherValid = true;
+  Serial.printf("[self] weather %s %s %s %.0f/%.0f\n", weatherLoc.c_str(), wd[1].date,
+                wd[1].cond, wd[1].tmax, wd[1].tmin);
   return true;
 }
 
@@ -556,8 +754,10 @@ void loop() {
     hostOnline = false;
   }
 
-  // 串口静默超过 HOST_TIMEOUT 才回退 WiFi 自查（限频，避免连续 HTTPS 阻塞界面）
-  if (!hostOnline && (now - lastHostDataMs > HOST_TIMEOUT_MS)) {
+  // 上位机离线（或开机 20s 无数据）→ 8266 自行连 WiFi 取余额 + 天气（限频，避免连续 HTTPS 阻塞界面）
+  bool hostSilent = (lastHostDataMs > 0) ? (now - lastHostDataMs > HOST_TIMEOUT_MS)
+                                         : (now > 20000UL);
+  if (!hostOnline && hostSilent) {
     if (WiFi.status() != WL_CONNECTED) {
       if (now - lastWifiTryMs > WIFI_RETRY_MS) {
         lastWifiTryMs = now;
@@ -565,9 +765,19 @@ void loop() {
       }
     } else {
       if (!timeSynced) syncTimeNTP();
-      if (now - lastSelfFetchMs >= SELF_FETCH_INTERVAL_MS) {
-        lastSelfFetchMs = now;
-        fetchDeepSeekSelf();
+      // 自行联网模式下每天 0 点 NTP 重对齐
+      time_t tt = time(nullptr);
+      if (tt > 1600000000) {
+        struct tm* tm = localtime(&tt);
+        if (tm->tm_hour == 0 && tm->tm_yday != lastSyncDay) syncTimeNTP();
+      }
+      if (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= SELF_FETCH_INTERVAL_MS) {
+        bool okds = fetchDeepSeekSelf();
+        lastSelfFetchMs = okds ? now : (now - SELF_FETCH_INTERVAL_MS + 60000UL);  // 失败 60s 后重试
+      }
+      if (lastWeatherSelfMs == 0 || now - lastWeatherSelfMs >= WEATHER_SELF_INTERVAL_MS) {
+        bool okwx = fetchWeatherSelf();
+        lastWeatherSelfMs = okwx ? now : (now - WEATHER_SELF_INTERVAL_MS + 60000UL);
       }
     }
   }

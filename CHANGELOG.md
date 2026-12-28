@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.1c
+
+### 新增：关闭上位机也能显示全部信息（8266 自行联网）
+- 上位机 120 秒无数据（或开机 20 秒仍无上位机）→ 8266 自动连 WiFi 自行获取：
+  - DeepSeek 余额（每 5 分钟；失败 60 秒后重试）
+  - 三天天气预报（每 4 小时；失败 60 秒后重试）：Open-Meteo，城市用 config.h 的 `SELF_CITY`（英文），留空则 IP 定位
+  - NTP 时钟校时（开机 + 每天 0 点重对齐）
+- `include/config.h` / `config.example.h` 新增 `SELF_CITY`
+- 修复：自取数据的 HTTP 请求改用 HTTP/1.0，避免服务器 chunked 编码导致 JSON 解析失败
+
 ## v0.1.0c
 
 ### 修复 / 加固

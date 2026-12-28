@@ -48,7 +48,7 @@ ESP8266 (src/main.cpp)
 ### 1. 固件（PlatformIO）
 
 ```bash
-cp include/config.example.h include/config.h      # 填 WiFi 名称/密码、DeepSeek API Key
+cp include/config.example.h include/config.h      # 填 WiFi 名称/密码、DeepSeek API Key、SELF_CITY（英文城市）
 pio run -t upload                                  # 烧录（upload_port 在 platformio.ini，默认 COM10）
 ```
 
@@ -74,6 +74,8 @@ python host/gui.py                   # 或双击 start_host.bat
   过宽标签（如 Tomorrow、长地名）用离屏 sprite 掩膜无缝滚动
 - **斜体开关**：模型名 / 天气部分可独立在 GUI 里切换斜体显示
 - **防卡死**：串口数据丢失才回退 WiFi 自查，且限频；主循环 10ms，滚动 1px/30ms
+- **上位机关闭也能用**：8266 自行连 WiFi 拉取 DeepSeek 余额 + Open-Meteo 三天天气 + NTP 校时
+  （城市用 `config.h` 的 `SELF_CITY` 英文名，留空则 IP 定位；上位机恢复后自动切回串口数据）
 
 ## 目录结构
 
