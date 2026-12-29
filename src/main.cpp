@@ -31,6 +31,7 @@ String weatherLoc = "";
 WeatherDay wd[3];
 
 bool hostOnline = false;
+bool inHttpClient = false;    // 出站自取 HTTP 进行中：netService 跳过入站 handleClient（防嵌套分配 OOM）
 bool timeSynced = false;
 unsigned long lastHostDataMs = 0;
 unsigned long lastWifiTryMs = 0;
@@ -134,7 +135,9 @@ void bootTick() {
   if (now - lastBootAnimMs < 40) return;
   lastBootAnimMs = now;
   int x0 = bootSegX(bootSegDone), w = bootSegX(bootSegDone + 1) - x0;
-  int target = (int)((unsigned long)w * (now - bootStageStartMs) / BOOT_STAGE_MS[bootSegDone]);
+  unsigned long el = now - bootStageStartMs;
+  unsigned long dur = BOOT_STAGE_MS[bootSegDone];
+  int target = (el >= dur) ? w : (int)((unsigned long)w * el / dur);   // 先截断，避免长时间停留在开机页乘法溢出
   if (target > w) target = w;
   if (target > bootSegAnim) {                          // 只增量画新增部分，不重画整段
     tft.fillRect(x0 + bootSegAnim, BOOT_SEG_Y, target - bootSegAnim, BOOT_SEG_H, TFT_GREEN);
@@ -168,7 +171,8 @@ void setBootStatus(const char* s) {
 // 改完地址映射后 GRAM 旧画面不会动 → 必须整屏重画一次。
 void drawBootScreen();
 void renderAll();
-void applyDisplayFlip() {
+// 只设置显示方向 / MADCTL（不重画）：开机时先设好再画开机屏（避免画两遍）
+void applyDisplayRotation() {
   if (flipVertical) {
     tft.setRotation(2);               // TFT_eSPI 设 rowstart=80 并写 MADCTL(MX|MY|BGR)
     tft.startWrite();
@@ -178,6 +182,11 @@ void applyDisplayFlip() {
   } else {
     tft.setRotation(0);               // 正常方向：MADCTL=BGR，偏移 0
   }
+}
+
+// 切换方向后整屏重画一次（改 MADCTL 不会挪动 GRAM 里的旧画面）
+void applyDisplayFlip() {
+  applyDisplayRotation();
   if (bootDone) {                     // 主界面：整屏重画（镜像后各区域位置一致）
     tft.fillScreen(TFT_BLACK);
     lastClockStr[0] = 0;
@@ -515,11 +524,20 @@ void ntpService(unsigned long now) {
   }
 }
 
+// 出站 HTTP 请求期间置位 inHttpClient（RAII，所有 return 自动复位）：
+// 此时 netService 不处理入站 POST /push —— 避免在 BearSSL 客户端/缓冲区存活时
+// 嵌套分配 String/JsonDocument 甚至 renderAll，ESP8266 堆紧张时会 OOM。
+struct InHttpGuard {
+  InHttpGuard() { inHttpClient = true; }
+  ~InHttpGuard() { inHttpClient = false; }
+};
+
 // 极简 HTTP GET（HTTP/1.0，避免 chunked 编码）：HTTP 200 时 body 为响应体。
 // bearer 非空时附带 Authorization 头。读循环穿插读串口（上位机恢复立即放弃）+ 15s 总超时。
 template <typename ClientT>
 bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path, String& body,
                 const char* bearer = nullptr) {
+  InHttpGuard httpGuard;
   unsigned long t0 = millis();
   if (!c.connect(host, port)) return false;
   unsigned long tConn = millis() - t0;   // connect 是同步阻塞的（DNS + TCP + TLS 握手）
@@ -1015,7 +1033,14 @@ void webPushHandler() {
 
 // 由 readSerial()/loop 驱动：WiFi 连上后启动 HTTP 服务与 UDP 发现
 void netService() {
-  if (WiFi.status() != WL_CONNECTED) { netSrvStarted = false; return; }
+  if (WiFi.status() != WL_CONNECTED) {
+    if (netSrvStarted) {              // 断线：停掉 HTTP/UDP，重连后再重新 begin
+      httpServer.stop();
+      udpDisc.stop();
+      netSrvStarted = false;
+    }
+    return;
+  }
   if (!netSrvStarted) {
     httpServer.on("/push", HTTP_POST, webPushHandler);
     httpServer.onNotFound([]() { httpServer.send(404, "text/plain", "not found"); });
@@ -1024,7 +1049,7 @@ void netService() {
     netSrvStarted = true;
     Serial.printf("[wifi] control http://%s:8080/push\n", WiFi.localIP().toString().c_str());
   }
-  httpServer.handleClient();
+  if (!inHttpClient) httpServer.handleClient();   // 自取请求进行中跳过入站推送（防嵌套分配 OOM）
   int n = udpDisc.parsePacket();
   if (n > 0) {
     char buf[32];
@@ -1566,9 +1591,9 @@ void setup() {
 
   tft.init();
   tft.setRotation(0);
+  applyDisplayRotation();        // EEPROM 里带上下反转 → 先把方向设成镜像，再画开机屏（只画一遍）
   locSpr.createSprite(80, 36);   // 加高：斜体上移后需要覆盖 151..186 区域
   drawBootScreen();              // 开机进度动画，等首帧数据后切主界面
-  if (flipVertical) applyDisplayFlip();   // EEPROM 里带上下反转 → 重画为镜像（MADCTL MY）
 }
 
 void loop() {

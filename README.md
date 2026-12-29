@@ -13,7 +13,7 @@ ESP8266 + ST7789 240×240 桌面小摆件：显示 DeepSeek 余额、每日余�
 ├─────────────────────────┤
 │ Shanghai   Today  Tomor…│  ← 天气三列（过宽自动滚动，sprite 掩膜）
 │ Sun☀     Clr☀    Cld☁  │  ← 天气类型（白色）+ 自绘小图标，整体居中
-│ 4│-3    9│-1    10│0    │  ← 最高|最低（各自按自身温度着色：>35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / -4..4 青蓝 / -14..-5 蓝 / <-15 深蓝）
+│ 4│-3    9│-1    10│0    │  ← 最高|最低（各自按自身温度着色：>35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / -5..4 青蓝 / -15..-6 蓝 / <-15 深蓝）
 └─────────────────────────┘
 ```
 
@@ -21,9 +21,9 @@ ESP8266 + ST7789 240×240 桌面小摆件：显示 DeepSeek 余额、每日余�
 
 ```
 PC 上位机 (python host/gui.py)
-   ├─ 拉取 DeepSeek 余额（每 5 分钟，api.deepseek.com/user/balance）
+   ├─ 拉取 DeepSeek 余额（每 refresh_sec，默认 180 秒=3 分钟；api.deepseek.com/user/balance）
    ├─ 拉取 Open-Meteo 三天天气（每 4 小时，免费无 key；支持中文城市搜索）
-   └─ 每 10 秒把 JSON 通过串口 (COM10) 推给 ESP8266
+   └─ 每 10 秒把 JSON 推给 ESP8266（串口 COM10 或 WiFi HTTP POST）
 
 ESP8266 (src/main.cpp)
    ├─ 解析串口 JSON → 刷新屏幕（分区域刷新，无整屏闪烁）；上位机优先（串口快）
@@ -92,7 +92,7 @@ python host/gui.py                   # 或双击 start_host.bat
   天气已取 / 全部完成，完成阶段直接涂绿、无分段线；当前段按阶段时长渐满，单调不回绕）、
   状态文字 12pt 常规体（与 Desktop Widget 同字号、不加粗，含 `WiFi: <ssid>` 行）、
   底部黑底白字斜体 Powered by S&Ss
-  （字形上叠同角度 45° 红蓝条纹，sprite 遮罩；第一条约在 36% 处，高斯密度向右递增，右侧红底 + 细蓝线），首帧数据到达后切主界面
+  （字形上叠同角度 45° 红蓝条纹，sprite 遮罩；第一条约在 36% 处，高斯密度向右递增，右侧红底 + 蓝线（3..6px）），首帧数据到达后切主界面
 - **斜体开关**：模型名 / 天气部分可独立在 GUI 里切换斜体显示
 - **防卡死**：串口数据丢失才回退 WiFi 自查，且限频；主循环 10ms，滚动 1px/30ms
 - **上位机关闭也能用**：8266 自行连 WiFi 拉取余额 + Open-Meteo 三天天气 + NTP 校时
@@ -112,7 +112,7 @@ python host/gui.py                   # 或双击 start_host.bat
 │   └── config.h             # （gitignore）真实凭据
 ├── host/
 │   ├── gui.py               # tkinter 图形界面上位机（主入口）
-│   ├── server.py            # 无窗口命令行版（抓取 + 串口推送）
+│   ├── server.py            # 无窗口命令行版（抓取 + 推送：串口 / WiFi）
 │   ├── config.example.json  # 配置模板
 │   ├── test_serial.py
 ├── scripts/                 # 调试用：串口抓包、GUI 截图、DTR/RTS 测试

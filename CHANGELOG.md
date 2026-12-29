@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.1.22
+
+### 修复（评审整改）
+- 固件：出站自取 HTTP 进行中（`inHttpClient` RAII 标志）跳过入站 `httpServer.handleClient()`，
+  避免在 BearSSL 客户端/缓冲区存活时嵌套处理 `POST /push`（堆紧张时 OOM 风险）；UDP 发现仍响应
+- 固件：开机上下反转不再画两遍开机屏（拆出 `applyDisplayRotation()`，先设方向再 `drawBootScreen()`）
+- 固件：`bootTick()` 进度计算先按阶段时长截断，避免长时间滞留开机页时乘法溢出
+- 固件：WiFi 断线时 `httpServer.stop()` / `udpDisc.stop()`，重连后再 begin
+- 上位机：保存配置仅在 key/provider/api_base 变化时清余额缓存、仅 city/city_id 变化时清天气缓存；
+  纯显示/通道开关改动立刻用旧缓存推送生效（不再等两路抓取）
+- 上位机：固件烧录失败时补打最后 15 行原始输出（esptool 报错常不在白名单导致漏日志）
+- 上位机：WiFi 未找到设备 / 推送失败时同步更新顶部状态栏
+- 文档：gui.py docstring 去掉「代理」；README 温度色阶、刷新周期、蓝线宽度、server.py 描述同步
+
 ## v0.1.21
 
 ### 界面 / 操作体验

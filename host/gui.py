@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Desktop Token Share 上位机 — 图形界面 (tkinter, Python 标准库)
 
-- 在界面里修改 模型名称 / DeepSeek API Key / 天气城市 / 串口 / 波特率 / 代理
+- 在界面里修改 模型名称 / DeepSeek API Key / 天气城市 / 串口 / 波特率 / 推送方式
 - 显示选项：模型名称斜体、天气部分斜体、上下反转（分光棱镜）、开机自启
 - 「WiFi 控制」：用 WiFi（HTTP POST）推送，不用串口；可用 UDP 自动发现板子 IP
 - 「下载程序到 8266」：调用 PlatformIO（pio run -t upload）烧录固件
@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -196,6 +197,7 @@ def worker_loop():
                             log("[host] 发现 ESP8266: %s" % ip)
                     if not ip:
                         log("[host] WiFi 推送：未找到 ESP（填 IP 或点「搜索」）")
+                        UIQ.put(("host_status", "WiFi 未找到设备", ""))
                     else:
                         bridge.push_wifi(payload, ip)
                         UIQ.put(("host_status", "WiFi %s" % ip, ""))
@@ -209,6 +211,7 @@ def worker_loop():
             except Exception as exc:
                 if wifi_ctl:
                     log("[host] wifi push failed: %s" % exc)
+                    UIQ.put(("host_status", "WiFi 推送失败", ""))
                 else:
                     log("[host] serial write failed: %s" % exc)
                     try:
@@ -568,6 +571,7 @@ class App:
     def _do_flash(self, pio, port):
         proj = os.path.dirname(HERE)
         ok = False
+        tail = deque(maxlen=15)          # 保留最近 15 行原始输出，失败时补打（esptool 的报错常不在白名单里）
         try:
             proc = subprocess.Popen(
                 [pio, "run", "-t", "upload", "--upload-port", port],
@@ -575,6 +579,7 @@ class App:
                 text=True, encoding="utf-8", errors="replace")
             for line in proc.stdout:
                 line = line.rstrip()
+                tail.append(line)
                 if (line.startswith(("Compiling", "Linking", "Writing", "Hash", "Uploading",
                                      "Building", "Leaving", "========================"))
                         or "SUCCESS" in line or "FAILED" in line
@@ -584,6 +589,11 @@ class App:
                     ok = True
             rc = proc.wait()
             ok = ok and rc == 0
+            if not ok:
+                log("[pio] --- 烧录输出尾部 ---")
+                for t in tail:
+                    if t:
+                        log("[pio] " + t)
         except Exception as exc:
             log("[gui] 烧录出错: %s" % exc)
             ok = False
@@ -836,9 +846,13 @@ class App:
             self._ferr(silent, "保存配置失败: %s" % exc)
             return
 
+        old = dict(bridge.CONFIG)
         bridge.CONFIG.update(cfg)
-        bridge.CACHE["deepseek"] = (0.0, {"amount": None, "unit": None})
-        bridge.CACHE["weather"] = (0.0, {"location": None, "days": []})
+        # 只按实际影响的字段清缓存：纯显示/通道开关改动不必等两路抓取重来，立即用旧缓存推送生效
+        if any(old.get(k) != cfg.get(k) for k in ("deepseek_key", "provider", "api_base")):
+            bridge.CACHE["deepseek"] = (0.0, {"amount": None, "unit": None})
+        if any(old.get(k) != cfg.get(k) for k in ("city", "city_id")):
+            bridge.CACHE["weather"] = (0.0, {"location": None, "days": []})
         WORKER["reopen"] = True
         WORKER["push_now"] = True      # 保存后立刻推送一次（WiFi / 串口都一样）
         self._dirty = False
