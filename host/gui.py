@@ -41,7 +41,7 @@ except Exception:
 
 LOGQ = queue.Queue()
 UIQ = queue.Queue()   # 跨线程 → 主线程的 UI 事件（如城市搜索结果），在 pump 里消费
-WORKER = {"stop": False, "reopen": False, "pause": False}
+WORKER = {"stop": False, "reopen": False, "pause": False, "push_now": False}
 
 
 def _find_pio():
@@ -179,7 +179,8 @@ def worker_loop():
                 time.sleep(5)
                 continue
 
-        if time.time() - last_push >= bridge.REFRESH_INTERVAL:
+        if WORKER.get("push_now") or time.time() - last_push >= bridge.REFRESH_INTERVAL:
+            WORKER["push_now"] = False
             last_push = time.time()
             try:
                 snap = bridge.build_snapshot()
@@ -709,6 +710,7 @@ class App:
                     self.btn_flash.configure(state="normal")
                     WORKER["pause"] = False
                     WORKER["reopen"] = True
+                    WORKER["push_now"] = True
                     if a:
                         self.var_status.set("● 固件烧录完成，恢复数据推送…")
                         log("[gui] 固件烧录完成，恢复数据推送")
@@ -838,6 +840,7 @@ class App:
         bridge.CACHE["deepseek"] = (0.0, {"amount": None, "unit": None})
         bridge.CACHE["weather"] = (0.0, {"location": None, "days": []})
         WORKER["reopen"] = True
+        WORKER["push_now"] = True      # 保存后立刻推送一次（WiFi / 串口都一样）
         self._dirty = False
         if self._auto_job is not None:
             try:
