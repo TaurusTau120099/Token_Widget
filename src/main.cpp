@@ -158,12 +158,26 @@ void setBootStatus(const char* s) {
 
 // ---- 上下反转（分光棱镜用）：翻转 ST7789 MADCTL(0x36) 的 MY 位 ----
 // 本配置（240x240 ST7789_DRIVER，rotation 0）MADCTL 基线 = TFT_MAD_BGR (0x08)；
-// 置 MY (0x80) 后行扫描方向反转 → GRAM 现有内容立即整体上下镜像，后续绘制坐标同样镜像
+// 置 MY (0x80) 后页地址（行）方向反转：之后所有写入按 y 上下镜像。
+// 注意：改 MADCTL 只影响后续写入的寻址，GRAM 里的旧画面不会自己挪动 →
+// 必须整屏重画一次（开机界面 / 主界面各自重画），否则看起来等于没反转。
+void drawBootScreen();
+void renderAll();
 void applyDisplayFlip() {
   tft.startWrite();
   tft.writecommand(0x36);   // TFT_MADCTL
   tft.writedata((uint8_t)(0x08 | (flipVertical ? 0x80 : 0x00)));
   tft.endWrite();
+  if (bootDone) {                 // 主界面：整屏重画（镜像后各区域位置一致）
+    tft.fillScreen(TFT_BLACK);
+    lastClockStr[0] = 0;
+    lastDateStr[0] = 0;
+    renderAll();
+  } else {                        // 开机界面：重画并恢复进度段
+    int keepDone = bootSegDone;
+    drawBootScreen();
+    if (keepDone > 0) bootProgress(keepDone);
+  }
 }
 
 // ---- 开机底部横幅：黑底白字 + 红蓝斜条纹只落在字上 ----
@@ -1418,9 +1432,9 @@ void setup() {
 
   tft.init();
   tft.setRotation(0);
-  applyDisplayFlip();            // 若 EEPROM 里 flipVertical=1，开机即上下反转
   locSpr.createSprite(80, 36);   // 加高：斜体上移后需要覆盖 151..186 区域
   drawBootScreen();              // 开机进度动画，等首帧数据后切主界面
+  if (flipVertical) applyDisplayFlip();   // EEPROM 里带上下反转 → 重画为镜像（MADCTL MY）
 }
 
 void loop() {
