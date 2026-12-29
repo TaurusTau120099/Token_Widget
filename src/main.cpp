@@ -143,10 +143,40 @@ void setBootStatus(const char* s) {
 }
 
 // ---- 开机底部横幅：黑底白字 + 红蓝斜条纹只落在字上 ----
-// 条纹全部同角度（45°，左上→右下），不等宽（12/8/10/6/11px），红 3 条 / 蓝 2 条（数量不等）
+// 条纹全部同角度（45°，左上→右下，按 q = x - y 划分条带）；宽度不等（4..10px）；
+// 密度按半高斯分布从左到右递增：左端（x 约 < 110）完全无条纹，越往右越密，右端几乎无白色；
+// 红 9 条 / 蓝 5 条（数量不等）。
 // 用 16-bit sprite 做遮罩：先在 sprite 里画白色文字，再只对字形像素按条纹上色 → 黑底不受影响
 #define BOOT_BAND_Y 204
 #define BOOT_BAND_H 36
+
+#define STRIPE_MAX 32
+struct Stripe { int16_t q0, q1; uint16_t col; };
+Stripe stripes[STRIPE_MAX];
+int nStripes = 0;
+
+void buildStripes() {
+  uint32_t rng = 0x1234ABCDUL;
+  float acc = 0.0f;
+  nStripes = 0;
+  for (int q = -14; q < 214 && nStripes < STRIPE_MAX; q++) {
+    float d = ((float)(q + 17) - 214.0f) / 55.0f;
+    float c = expf(-0.5f * d * d);          // 高斯密度：x=214 处为 1，向左迅速衰减（σ=55）
+    if (c < 0.03f) continue;                // 左端无条纹区
+    acc += c / 6.0f;                        // 期望条带间距 ≈ 平均宽度 / 局部密度
+    if (acc >= 1.0f) {
+      acc -= 1.0f;
+      rng = rng * 1664525UL + 1013904223UL;
+      uint32_t r1 = (rng >> 16) & 0x7FFF;
+      rng = rng * 1664525UL + 1013904223UL;
+      uint32_t r2 = (rng >> 16) & 0x7FFF;
+      stripes[nStripes].q0 = (int16_t)q;
+      stripes[nStripes].q1 = (int16_t)(q + 4 + (int)(r1 % 7));   // 宽 4..10 不等
+      stripes[nStripes].col = (r2 % 100) < 58 ? TFT_RED : 0x033F;  // 红多蓝少
+      nStripes++;
+    }
+  }
+}
 
 void drawPoweredBanner() {
   TFT_eSprite spr(&tft);
@@ -164,16 +194,12 @@ void drawPoweredBanner() {
   spr.setTextColor(TFT_WHITE);
   spr.drawString("Powered by S&Ss", 120, BOOT_BAND_H / 2);
 
-  struct Stripe { int16_t q0, q1; uint16_t col; };   // 条带按 q = x - y 划分（45° 左上→右下）
-  static const Stripe stripes[] = {
-    { 22, 34, TFT_RED }, { 62, 70, 0x033F }, { 96, 106, TFT_RED },
-    { 132, 138, 0x033F }, { 166, 177, TFT_RED },
-  };
+  buildStripes();
   for (int y = 0; y < BOOT_BAND_H; y++) {
     for (int x = 0; x < 240; x++) {
       if (spr.readPixel(x, y) == 0) continue;        // 黑底不画：条纹只在字上起作用
       int q = x - y;
-      for (unsigned k = 0; k < sizeof(stripes) / sizeof(stripes[0]); k++) {
+      for (int k = 0; k < nStripes; k++) {
         if (q >= stripes[k].q0 && q < stripes[k].q1) {
           spr.drawPixel(x, y, stripes[k].col);
           break;
