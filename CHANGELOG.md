@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.11
+
+### 修复
+- 主界面每分钟自取数据时卡顿 ~12s：`httpGetVia` 读循环改用逐字节按 `\n` 切行（只消费已到达字节），
+  不再用 `readStringUntil`（响应最后一行无换行符 + 服务器已关闭连接时会白等满 12s setTimeout）；
+  实测 DeepSeek 请求 total 12836ms → 907ms
+- 自取 HTTPS 增加 TLS 会话缓存（每个 host 一个 `BearSSL::Session`）+ 接收缓冲区 512→2048，
+  connect 约 0.65s（DeepSeek）；新增 `[http] <host> connect=..ms total=..ms` 日志
+- 开机 `WiFi: <ssid>` 状态行改回与 Desktop Widget 同字体同字号、不加粗（FreeSans 12pt 常规体）
+
 ## v0.1.10
 
 ### 修复

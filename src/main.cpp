@@ -145,24 +145,12 @@ void setBootStatus(const char* s) {
     tft.fillRect(0, 162, 240, 34, TFT_BLACK);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.setFreeFont(&FreeSans12pt7b);          // 与 Desktop Widget 同字号（12pt），不加粗
+    tft.setFreeFont(&FreeSans12pt7b);          // 与 Desktop Widget 同字体同字号（FreeSans 12pt），不加粗
     if (tft.textWidth(bootStatus) <= 232) {
       tft.drawString(bootStatus, 120, 180);
     } else {
       tft.drawString(bootStatus, 120, 180, 2);   // 过长（如长 SSID）回退 font 2
     }
-  }
-}
-
-// WiFi 连接状态行：恢复小号字体（font 2 双画加粗，与放大前一致）
-void setBootStatusWifi(const char* ssid) {
-  snprintf(bootStatus, sizeof(bootStatus), "WiFi: %s", ssid);
-  if (!bootDone) {
-    tft.fillRect(0, 162, 240, 34, TFT_BLACK);
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.drawString(bootStatus, 120, 180, 2);
-    tft.drawString(bootStatus, 121, 180, 2);
   }
 }
 
@@ -426,7 +414,9 @@ void wifiService(unsigned long now, bool hostSilent) {
   if (!wifiModeSet) { WiFi.mode(WIFI_STA); wifiModeSet = true; delay(50); }
   WiFi.disconnect();
   WiFi.begin(ssid, pass);
-  setBootStatusWifi(ssid);                    // 仅开机界面时生效（小号字）
+  char st[40];
+  snprintf(st, sizeof(st), "WiFi: %s", ssid);
+  setBootStatus(st);                          // 仅开机界面时生效（与 Desktop Widget 同字体同字号，不加粗）
   Serial.printf("Trying WiFi [%s] ...\n", ssid);
   wifiTrying = true;
   wifiTryStartMs = now;
@@ -492,7 +482,9 @@ void ntpService(unsigned long now) {
 template <typename ClientT>
 bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path, String& body,
                 const char* bearer = nullptr) {
+  unsigned long t0 = millis();
   if (!c.connect(host, port)) return false;
+  unsigned long tConn = millis() - t0;   // connect 是同步阻塞的（DNS + TCP + TLS 握手）
   c.print("GET ");
   c.print(path);
   c.print(" HTTP/1.0\r\n");   // 1.0：避免服务器用 chunked 编码（我们的极简读取器不解析 chunk）
@@ -503,25 +495,46 @@ bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path,
   body = "";
   bool bodyStarted = false;
   int status = 0;
-  unsigned long t0 = millis();
+  String curLine = "";
   while (c.connected() || c.available()) {
     readSerial();
     if (hostOnline) { c.stop(); return false; }   // 上位机恢复 → 放弃自取
     if (millis() - t0 > 15000UL) break;           // 总超时
-    if (c.available()) {
-      String line = c.readStringUntil('\n');
-      line.trim();
-      if (!bodyStarted) {
-        if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
-        else if (line.length() == 0) bodyStarted = true;
-      } else body += line;
-    } else {
-      delay(1);   // 无数据让出 CPU
+    bool got = false;
+    // 只读已经到达的字节、按 '\n' 切行：不用 readStringUntil —— 最后一行没有换行符且
+    // 服务器已关连接时，readStringUntil 会白等满 setTimeout(12s) 才返回（界面卡 12s 的元凶）
+    while (c.available()) {
+      int ch = c.read();
+      if (ch < 0) break;
+      got = true;
+      if (ch == '\n') {
+        String line = curLine;
+        curLine = "";
+        line.trim();
+        if (!bodyStarted) {
+          if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
+          else if (line.length() == 0) bodyStarted = true;
+        } else body += line;
+      } else if (ch != '\r' && curLine.length() < 4096) {
+        curLine += (char)ch;
+      }
     }
+    if (!got) delay(1);   // 无数据让出 CPU
+  }
+  if (curLine.length() > 0) {          // 收尾：最后一行可能没有换行符
+    curLine.trim();
+    if (bodyStarted) body += curLine;
   }
   c.stop();
+  Serial.printf("[http] %s connect=%lums total=%lums\n", host, tConn, millis() - t0);
   return status == 200;
 }
+
+// TLS 会话缓存：同一 host 第二次连接可走会话恢复（免完整握手）→ 大幅缩短卡顿
+// 每个 host 单独一个 Session（会话参数与服务器绑定）
+BearSSL::Session tlsSessDs;    // 余额 host
+BearSSL::Session tlsSessGeo;   // Open-Meteo 地理编码
+BearSSL::Session tlsSessWx;    // Open-Meteo 预报
 
 // 解析订阅网址：scheme://host[:port][/path]（scheme 省略按 https；端口省略按 443/80）
 bool parseBaseUrl(const char* base, bool& https, char* host, size_t hostSz, uint16_t& port, String& path) {
@@ -582,7 +595,8 @@ bool fetchDeepSeekSelf() {
     WiFiClientSecure client;
     client.setInsecure();
     client.setTimeout(12000);
-    client.setBufferSizes(512, 512);
+    client.setBufferSizes(2048, 512);
+    client.setSession(&tlsSessDs);   // TLS 会话恢复：第二次起握手大幅缩短
     ok = httpGetVia(client, host, port, path, body, key);
   } else {
     WiFiClient client;
@@ -663,11 +677,12 @@ const char* weatherLabelSelf(int code) {
   return "?";
 }
 
-bool httpsGetSelf(const char* host, const String& path, String& body) {
+bool httpsGetSelf(const char* host, const String& path, String& body, BearSSL::Session& sess) {
   WiFiClientSecure c;
   c.setInsecure();
   c.setTimeout(12000);
-  c.setBufferSizes(512, 512);
+  c.setBufferSizes(2048, 512);
+  c.setSession(&sess);   // TLS 会话恢复
   return httpGetVia(c, host, 443, path, body);
 }
 
@@ -689,7 +704,7 @@ bool fetchWeatherSelf() {
     String path = String("/v1/search?name=") + urlEncode(selfCity) +
                   "&count=1&language=en&format=json";
     String body;
-    if (!httpsGetSelf("geocoding-api.open-meteo.com", path, body)) {
+    if (!httpsGetSelf("geocoding-api.open-meteo.com", path, body, tlsSessGeo)) {
       Serial.println("[self] wx fail: geocode http");
       return false;
     }
@@ -739,7 +754,7 @@ bool fetchWeatherSelf() {
                 "&daily=temperature_2m_max,temperature_2m_min,weathercode"
                 "&timezone=auto&past_days=1&forecast_days=2";
   String body;
-  if (!httpsGetSelf("api.open-meteo.com", path, body)) {
+  if (!httpsGetSelf("api.open-meteo.com", path, body, tlsSessWx)) {
     Serial.println("[self] wx fail: forecast http");
     return false;
   }
