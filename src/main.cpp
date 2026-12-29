@@ -79,26 +79,27 @@ struct WifiStore {
 WifiStore wifiStore;
 bool wifiStoreValid = false;
 
-// ---- 开机进度：分段进度条（5 段按已完成里程碑点亮；当前段扫描表示进行中）----
+// ---- 开机进度：5 段连续进度条（无分段线，完成阶段直接涂绿；当前段扫描表示进行中）----
 // 里程碑：1=WiFi 已连  2=NTP 已校时  3=余额已取  4=天气已取  5=全部完成→主界面
 #define BOOT_SEGS 5
 const int BOOT_BAR_X = 40, BOOT_BAR_Y = 138, BOOT_BAR_W = 160, BOOT_BAR_H = 14;
-const int BOOT_SEG_W = 28, BOOT_SEG_H = 10, BOOT_SEG_GAP = 4;
-const int BOOT_SEG_X0 = BOOT_BAR_X + 2;   // 42
+const int BOOT_SEG_H = 10;
+const int BOOT_BAR_IX = BOOT_BAR_X + 2;   // 42 内条起点
+const int BOOT_BAR_IW = BOOT_BAR_W - 4;   // 156 内条宽度
 const int BOOT_SEG_Y  = BOOT_BAR_Y + 2;   // 140
 int bootSegDone = 0;
 int bootSegAnim = 0;
 unsigned long lastBootAnimMs = 0;
 
+int bootSegX(int i) { return BOOT_BAR_IX + (i * BOOT_BAR_IW) / BOOT_SEGS; }   // 段边界 i=0..5
+
 void drawBootSegments() {
-  for (int i = 0; i < BOOT_SEGS; i++) {
-    int x = BOOT_SEG_X0 + i * (BOOT_SEG_W + BOOT_SEG_GAP);
-    tft.fillRect(x, BOOT_SEG_Y, BOOT_SEG_W, BOOT_SEG_H, TFT_BLACK);
-    if (i < bootSegDone) {
-      tft.fillRect(x, BOOT_SEG_Y, BOOT_SEG_W, BOOT_SEG_H, TFT_GREEN);
-    } else if (i == bootSegDone && bootSegAnim > 0) {
-      tft.fillRect(x, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
-    }
+  tft.fillRect(BOOT_BAR_IX, BOOT_SEG_Y, BOOT_BAR_IW, BOOT_SEG_H, TFT_BLACK);   // 内条清黑
+  if (bootSegDone > 0) {                    // 已完成段连续涂绿（无分段线）
+    tft.fillRect(BOOT_BAR_IX, BOOT_SEG_Y, bootSegX(bootSegDone) - BOOT_BAR_IX, BOOT_SEG_H, TFT_GREEN);
+  }
+  if (bootSegDone < BOOT_SEGS && bootSegAnim > 0) {   // 当前段内扫描
+    tft.fillRect(bootSegX(bootSegDone), BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
   }
 }
 
@@ -118,23 +119,29 @@ void bootTick() {
   unsigned long now = millis();
   if (now - lastBootAnimMs < 40) return;
   lastBootAnimMs = now;
+  int x0 = bootSegX(bootSegDone), w = bootSegX(bootSegDone + 1) - x0;
   bootSegAnim += 2;
-  if (bootSegAnim > BOOT_SEG_W) bootSegAnim = 0;
-  int x = BOOT_SEG_X0 + bootSegDone * (BOOT_SEG_W + BOOT_SEG_GAP);
-  tft.fillRect(x, BOOT_SEG_Y, BOOT_SEG_W, BOOT_SEG_H, TFT_BLACK);
-  if (bootSegAnim > 0) tft.fillRect(x, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+  if (bootSegAnim > w) bootSegAnim = 0;
+  tft.fillRect(x0, BOOT_SEG_Y, w, BOOT_SEG_H, TFT_BLACK);
+  if (bootSegAnim > 0) tft.fillRect(x0, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
 }
 
 void setBootStatus(const char* s) {
   strncpy(bootStatus, s, sizeof(bootStatus) - 1);
   bootStatus[sizeof(bootStatus) - 1] = 0;
   if (!bootDone) {
-    tft.fillRect(0, 166, 240, 28, TFT_BLACK);
+    tft.fillRect(0, 164, 240, 30, TFT_BLACK);
     tft.setTextDatum(MC_DATUM);
-    tft.setTextFont(2);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.drawString(bootStatus, 120, 180, 2);   // 加粗：偏移 1px 双画
-    tft.drawString(bootStatus, 121, 180, 2);
+    if (tft.textWidth(bootStatus, 4) <= 232) {
+      // 状态文字放大到 font 4 加粗（偏移 1px 双画）
+      tft.drawString(bootStatus, 120, 180, 4);
+      tft.drawString(bootStatus, 121, 180, 4);
+    } else {
+      // 过长（如长 SSID）回退 font 2
+      tft.drawString(bootStatus, 120, 180, 2);
+      tft.drawString(bootStatus, 121, 180, 2);
+    }
   }
 }
 
@@ -151,6 +158,9 @@ void drawBootScreen() {
   bootSegDone = 0;
   bootSegAnim = 0;
   drawBootSegments();
+  tft.setTextFont(2);
+  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
+  tft.drawString("Powered by S&Ss", 120, 222, 2);
   setBootStatus(bootStatus);
 }
 
@@ -1095,11 +1105,19 @@ void renderWeatherArea() {
     tft.setTextDatum(TC_DATUM);
     for (int i = 0; i < 3; i++) {
       int cx = i * 80 + 40;   // 列中心
-      tft.setTextColor(TFT_YELLOW, TFT_BLACK);
+      tft.setTextColor(TFT_WHITE, TFT_BLACK);
       tft.drawString(wd[i].cond, cx, 187, 4);
       char tmp[16];
       snprintf(tmp, sizeof(tmp), "%.0f/%.0f", wd[i].tmax, wd[i].tmin);
-      tft.setTextColor(TFT_CYAN, TFT_BLACK);
+      // 温度按当日最高温（取整，与显示一致）着色：
+      // >35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / ≤4 蓝（原色）
+      int hi = (int)lroundf(wd[i].tmax);
+      uint16_t tc = TFT_CYAN;
+      if (hi > 35) tc = TFT_RED;
+      else if (hi >= 25) tc = TFT_YELLOW;
+      else if (hi >= 15) tc = TFT_GREEN;
+      else if (hi >= 5) tc = TFT_WHITE;
+      tft.setTextColor(tc, TFT_BLACK);
       tft.drawString(tmp, cx, 213, 4);
     }
   } else {
