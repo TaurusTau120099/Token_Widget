@@ -2,17 +2,22 @@
 """Desktop Token Share 上位机 — 图形界面 (tkinter, Python 标准库)
 
 - 在界面里修改 模型名称 / DeepSeek API Key / 天气城市 / 串口 / 波特率 / 代理
-- 显示选项：模型名称斜体、天气部分斜体（独立开关）、开机自启
+- 显示选项：模型名称斜体、天气部分斜体、上下反转（分光棱镜）、开机自启
+- 「WiFi 控制」：用 WiFi（HTTP POST）推送，不用串口；可用 UDP 自动发现板子 IP
+- 「下载程序到 8266」：调用 PlatformIO（pio run -t upload）烧录固件
 - 点「保存并应用」写入 config.json 并立即生效（不用重启）
-- 后台线程按 server.py 的逻辑抓取数据，通过串口推给 ESP8266
+- 后台线程按 server.py 的逻辑抓取数据，通过串口或 WiFi 推给 ESP8266
 - 下方日志窗口实时显示推送状态
 
 运行:  python host/gui.py
 """
 
+import glob
 import json
 import os
 import queue
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -36,7 +41,25 @@ except Exception:
 
 LOGQ = queue.Queue()
 UIQ = queue.Queue()   # 跨线程 → 主线程的 UI 事件（如城市搜索结果），在 pump 里消费
-WORKER = {"stop": False, "reopen": False}
+WORKER = {"stop": False, "reopen": False, "pause": False}
+
+
+def _find_pio():
+    """找 PlatformIO 命令行（pio / platformio）。找不到返回 None。"""
+    w = shutil.which("pio") or shutil.which("platformio")
+    if w:
+        return w
+    cands = []
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        cands += glob.glob(os.path.join(appdata, "Python", "Python3*", "Scripts", "pio.exe"))
+    cands.append(os.path.join(os.path.dirname(sys.executable), "Scripts", "pio.exe"))
+    cands += glob.glob(os.path.join(os.path.expanduser("~"), ".platformio", "penv",
+                                    "Scripts", "platformio.exe"))
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return None
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "DesktopTokenShareHost"
@@ -110,6 +133,15 @@ def worker_loop():
     last_push = 0.0
     last_disc = 0.0
     while not WORKER["stop"]:
+        if WORKER.get("pause"):        # 烧录固件期间：让出串口、暂停推送
+            if ser is not None:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                ser = None
+            time.sleep(0.1)
+            continue
         cfg = bridge.CONFIG
         wifi_ctl = bool(cfg.get("wifi_control", False))
 
@@ -139,9 +171,11 @@ def worker_loop():
                 ser.rts = False
                 ser.open()
                 log("[host] serial open %s @ %d" % (cfg["serial_port"], int(cfg["baud"])))
+                UIQ.put(("host_status", "串口 %s" % cfg["serial_port"], ""))
                 last_push = 0.0
             except Exception as exc:
                 log("[host] cannot open %s: %s (retry in 5s)" % (cfg["serial_port"], exc))
+                UIQ.put(("host_status", "串口 %s 未连接" % cfg["serial_port"], ""))
                 time.sleep(5)
                 continue
 
@@ -163,6 +197,7 @@ def worker_loop():
                         log("[host] WiFi 推送：未找到 ESP（填 IP 或点「搜索」）")
                     else:
                         bridge.push_wifi(payload, ip)
+                        UIQ.put(("host_status", "WiFi %s" % ip, ""))
                         log("[host] pushed %dB via WiFi %s | %s %s | weather=%s" % (
                             len(payload), ip, ds.get("amount"), ds.get("unit"), w.get("location")))
                 else:
@@ -187,8 +222,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("Desktop Token Share 上位机")
-        root.geometry("920x680")
-        root.minsize(860, 620)
+        root.geometry("940x800")
+        root.minsize(880, 750)
         root.configure(bg=BG)
 
         self._setup_style()
@@ -308,15 +343,26 @@ class App:
         wrow.grid(row=2, column=1, sticky="ew", pady=3, padx=(12, 0))
         self.var_wifi_ctl = tk.BooleanVar(value=bool(cfg.get("wifi_control", False)))
         ttk.Checkbutton(wrow, text="用 WiFi 推送（不走串口）", variable=self.var_wifi_ctl,
-                        style="Card.TCheckbutton").pack(side="left")
+                        style="Card.TCheckbutton").grid(row=0, column=0, columnspan=4, sticky="w")
         tk.Label(wrow, text="ESP IP", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).pack(side="left", padx=(14, 4))
+                 ).grid(row=1, column=0, sticky="w", pady=(3, 0))
         self.var_esp_ip = tk.StringVar(value=cfg.get("esp_ip", ""))
-        ttk.Entry(wrow, textvariable=self.var_esp_ip, width=15).pack(side="left")
+        ttk.Entry(wrow, textvariable=self.var_esp_ip, width=12
+                  ).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(3, 0))
         ttk.Button(wrow, text="搜索", style="Small.TButton",
-                   command=self.search_esp).pack(side="left", padx=(6, 0))
+                   command=self.search_esp).grid(row=1, column=2, padx=(6, 0), pady=(3, 0))
         tk.Label(wrow, text="留空自动发现", bg=CARD, fg=MUTED, font=(FONT, 9)
-                 ).pack(side="left", padx=(6, 0))
+                 ).grid(row=1, column=3, padx=(6, 0), pady=(3, 0))
+
+        tk.Label(inner, text="固件烧录", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=3, column=0, sticky="w", pady=3)
+        frow = tk.Frame(inner, bg=CARD)
+        frow.grid(row=3, column=1, sticky="ew", pady=3, padx=(12, 0))
+        self.btn_flash = ttk.Button(frow, text="下载程序到 8266（首次/升级）",
+                                    style="Small.TButton", command=self.flash_firmware)
+        self.btn_flash.pack(side="left")
+        tk.Label(frow, text="占用串口，烧完自动恢复", bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left", padx=(8, 0))
 
         # ── 卡片：显示与系统 ──
         inner = self._card(colL, "显示与系统")
@@ -384,14 +430,18 @@ class App:
         ttk.Checkbutton(brow2, text="显示密码", variable=self.var_show_wifi,
                         command=self.toggle_wifi_pass, style="Card.TCheckbutton"
                         ).pack(side="left")
-        tk.Label(brow2, text="保存后经串口写入 8266（EEPROM，断电不丢）；脱机自取用下发的 Key / 订阅网址 / 英文城市", bg=CARD, fg=MUTED,
+        tk.Label(brow2, text="保存后写入 8266 EEPROM，断电不丢", bg=CARD, fg=MUTED,
                  font=(FONT, 9)).pack(side="left", padx=(10, 0))
 
         # ── 运行日志（右列，撑满剩余高度）──
         logf = tk.Frame(colR, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         logf.pack(fill="both", expand=True)
-        tk.Label(logf, text="运行日志", bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")
-                 ).pack(anchor="w", padx=12, pady=(6, 2))
+        lh = tk.Frame(logf, bg=CARD)
+        lh.pack(fill="x", padx=12, pady=(6, 2))
+        tk.Label(lh, text="运行日志", bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")
+                 ).pack(side="left")
+        ttk.Button(lh, text="清空", style="Small.TButton",
+                   command=self.clear_log).pack(side="right")
         holder = tk.Frame(logf, bg=CARD)
         holder.pack(fill="both", expand=True, padx=10, pady=(0, 8))
         self.txt = tk.Text(holder, height=8, state="disabled", wrap="none",
@@ -407,9 +457,10 @@ class App:
         act.pack(fill="x", padx=14, pady=(0, 10))
         ttk.Button(act, text="保存并应用", style="Accent.TButton",
                    command=self.save).pack(side="left")
-        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送一次" % bridge.REFRESH_INTERVAL)
+        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送" % bridge.REFRESH_INTERVAL)
         tk.Label(act, textvariable=self.var_status, bg=BG, fg="#16a34a",
                  font=(FONT, 10)).pack(side="left", padx=(12, 0))
+        root.bind("<Control-s>", lambda e: self.save())
 
     def _setup_style(self):
         st = ttk.Style()
@@ -458,6 +509,52 @@ class App:
         show = "" if self.var_show_wifi.get() else "*"
         for e in self.wifi_pass_entries:
             e.configure(show=show)
+
+    def clear_log(self):
+        self.txt.configure(state="normal")
+        self.txt.delete("1.0", "end")
+        self.txt.configure(state="disabled")
+
+    def flash_firmware(self):
+        port = (self.var_port.get().strip() or "COM10")
+        if not messagebox.askyesno(
+                "下载程序到 8266",
+                "将用 PlatformIO 编译并烧录固件到 %s。\n\n"
+                "烧录期间会占用串口并重启板子（数据推送暂停，烧完自动恢复）。\n继续吗？" % port):
+            return
+        pio = _find_pio()
+        if not pio:
+            messagebox.showerror("错误", "找不到 PlatformIO（pio）。请先安装 platformio。")
+            return
+        self.btn_flash.configure(state="disabled")
+        WORKER["pause"] = True
+        self.var_status.set("● 正在烧录固件到 %s…" % port)
+        log("[gui] 开始烧录固件到 %s（%s）..." % (port, pio))
+        threading.Thread(target=self._do_flash, args=(pio, port), daemon=True).start()
+
+    def _do_flash(self, pio, port):
+        proj = os.path.dirname(HERE)
+        ok = False
+        try:
+            proc = subprocess.Popen(
+                [pio, "run", "-t", "upload", "--upload-port", port],
+                cwd=proj, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace")
+            for line in proc.stdout:
+                line = line.rstrip()
+                if (line.startswith(("Compiling", "Linking", "Writing", "Hash", "Uploading",
+                                     "Building", "Leaving", "========================"))
+                        or "SUCCESS" in line or "FAILED" in line
+                        or "error" in line.lower() or "fatal" in line.lower()):
+                    log("[pio] " + line)
+                if "SUCCESS" in line:
+                    ok = True
+            rc = proc.wait()
+            ok = ok and rc == 0
+        except Exception as exc:
+            log("[gui] 烧录出错: %s" % exc)
+            ok = False
+        UIQ.put(("flash_done", ok, ""))
 
     def search_esp(self):
         log("[gui] 正在搜索 ESP8266 (UDP 广播) ...")
@@ -574,6 +671,18 @@ class App:
                         log("[gui] 找到 ESP8266: %s" % a)
                     else:
                         log("[gui] 没找到 ESP8266（确认板子已连上同一 WiFi）")
+                elif kind == "host_status":
+                    self.var_status.set("● 运行中 · %s · 每 %d 秒推送" % (a, bridge.REFRESH_INTERVAL))
+                elif kind == "flash_done":
+                    self.btn_flash.configure(state="normal")
+                    WORKER["pause"] = False
+                    WORKER["reopen"] = True
+                    if a:
+                        self.var_status.set("● 固件烧录完成，恢复数据推送…")
+                        log("[gui] 固件烧录完成，恢复数据推送")
+                    else:
+                        self.var_status.set("● 固件烧录失败")
+                        messagebox.showerror("烧录失败", "固件烧录失败，详见日志（检查串口/驱动是否占用）")
         except queue.Empty:
             pass
         self.root.after(200, self.pump)
@@ -651,8 +760,6 @@ class App:
         WORKER["reopen"] = True
         log("[gui] 配置已保存，重新连接并刷新数据…")
         self.var_status.set("● 已保存，重新连接中…")
-        self.root.after(1500, lambda: self.var_status.set(
-            "● 运行中 · 每 %d 秒推送一次" % bridge.REFRESH_INTERVAL))
 
 
 def main():

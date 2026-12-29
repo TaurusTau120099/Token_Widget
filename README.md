@@ -64,6 +64,8 @@ python host/gui.py                   # 或双击 start_host.bat
 
 首次使用在界面里填 DeepSeek API Key，城市可用「搜索」下拉框选（中英文均可），
 点「保存并应用」即可。界面里的「开机自启」会写注册表 Run 键。
+「串口连接」卡片里可勾选「用 WiFi 推送（不走串口）」（ESP IP 留空自动 UDP 发现），
+以及「下载程序到 8266（首次/升级）」按钮（内部调 `pio run -t upload`，板子需用 USB 连着）。
 
 `host/config.json` 字段：`serial_port`、`baud`、`proxy`、`deepseek_key`、
 `provider`（供应商名）、`api_base`（订阅网址/API base）、`city`/`city_id`（城市，id 为地理编码精确 id）、
