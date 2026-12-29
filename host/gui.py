@@ -222,8 +222,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("Desktop Token Share 上位机")
-        root.geometry("940x800")
-        root.minsize(880, 750)
+        root.geometry("940x680")
+        root.minsize(880, 620)
         root.configure(bg=BG)
 
         self._setup_style()
@@ -236,9 +236,12 @@ class App:
                  font=(FONT, 15, "bold")).pack(side="left", padx=(16, 0), pady=10)
         tk.Label(head, text="上位机 · DeepSeek 余额 / 天气 → ESP8266", bg=ACCENT,
                  fg="#dbeafe", font=(FONT, 9)).pack(side="left", padx=(10, 0), pady=(16, 10))
+        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送" % bridge.REFRESH_INTERVAL)
+        tk.Label(head, textvariable=self.var_status, bg=ACCENT, fg="#bbf7d0",
+                 font=(FONT, 10)).pack(side="right", padx=(0, 16))
 
         main = tk.Frame(root, bg=BG)
-        main.pack(fill="both", expand=True, padx=14, pady=10)
+        main.pack(fill="both", expand=True, padx=14, pady=8)
         main.columnconfigure(0, weight=1, uniform="col")
         main.columnconfigure(1, weight=1, uniform="col")
         main.rowconfigure(0, weight=1)
@@ -253,30 +256,30 @@ class App:
         inner.columnconfigure(1, weight=1)
 
         tk.Label(inner, text="模型名称（屏幕显示）", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=0, column=0, sticky="w", pady=3)
+                 ).grid(row=0, column=0, sticky="w", pady=2)
         self.var_model = tk.StringVar(value=cfg.get("model", "DeepSeek"))
         ttk.Entry(inner, textvariable=self.var_model).grid(
-            row=0, column=1, sticky="ew", pady=3, padx=(12, 0))
+            row=0, column=1, sticky="ew", pady=2, padx=(12, 0))
 
         tk.Label(inner, text="供应商", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=1, column=0, sticky="w", pady=3)
+                 ).grid(row=1, column=0, sticky="w", pady=2)
         self.provider_presets = bridge.PROVIDERS
         prov_names = [p["name"] for p in self.provider_presets] + ["自定义"]
         self.var_provider = tk.StringVar(value=cfg.get("provider", "DeepSeek 官方"))
         self.cmb_provider = ttk.Combobox(inner, textvariable=self.var_provider, values=prov_names)
-        self.cmb_provider.grid(row=1, column=1, sticky="ew", pady=3, padx=(12, 0))
+        self.cmb_provider.grid(row=1, column=1, sticky="ew", pady=2, padx=(12, 0))
         self.cmb_provider.bind("<<ComboboxSelected>>", self.provider_selected)
 
         tk.Label(inner, text="订阅网址", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=2, column=0, sticky="w", pady=3)
+                 ).grid(row=2, column=0, sticky="w", pady=2)
         self.var_api_base = tk.StringVar(value=cfg.get("api_base", "https://api.deepseek.com"))
         ttk.Entry(inner, textvariable=self.var_api_base).grid(
-            row=2, column=1, sticky="ew", pady=3, padx=(12, 0))
+            row=2, column=1, sticky="ew", pady=2, padx=(12, 0))
 
         tk.Label(inner, text="API Key", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=3, column=0, sticky="w", pady=3)
+                 ).grid(row=3, column=0, sticky="w", pady=2)
         krow = tk.Frame(inner, bg=CARD)
-        krow.grid(row=3, column=1, sticky="ew", pady=3, padx=(12, 0))
+        krow.grid(row=3, column=1, sticky="ew", pady=2, padx=(12, 0))
         krow.columnconfigure(0, weight=1)
         self.var_key = tk.StringVar(value=cfg.get("deepseek_key", ""))
         self.ent_key = ttk.Entry(krow, textvariable=self.var_key, show="*")
@@ -287,9 +290,9 @@ class App:
                         ).grid(row=0, column=1, padx=(8, 0))
 
         tk.Label(inner, text="天气城市", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=4, column=0, sticky="w", pady=3)
+                 ).grid(row=4, column=0, sticky="w", pady=2)
         crow = tk.Frame(inner, bg=CARD)
-        crow.grid(row=4, column=1, sticky="ew", pady=3, padx=(12, 0))
+        crow.grid(row=4, column=1, sticky="ew", pady=2, padx=(12, 0))
         crow.columnconfigure(0, weight=1)
         self.city_map = {}
         # 按现有配置恢复 city_id，否则重启后改别的参数再保存会把 city_id 清空
@@ -311,9 +314,9 @@ class App:
         inner.columnconfigure(1, weight=1)
 
         tk.Label(inner, text="串口 / 波特率", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=0, column=0, sticky="w", pady=3)
+                 ).grid(row=0, column=0, sticky="w", pady=2)
         prow = tk.Frame(inner, bg=CARD)
-        prow.grid(row=0, column=1, sticky="ew", pady=3, padx=(12, 0))
+        prow.grid(row=0, column=1, sticky="ew", pady=2, padx=(12, 0))
         self.var_port = tk.StringVar(value=cfg.get("serial_port", "COM10"))
         ports = [p.device for p in list_ports.comports()] if list_ports else []
         if self.var_port.get() not in ports:
@@ -328,9 +331,9 @@ class App:
         ttk.Entry(prow, textvariable=self.var_baud, width=9).pack(side="left")
 
         tk.Label(inner, text="代理", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=1, column=0, sticky="w", pady=3)
+                 ).grid(row=1, column=0, sticky="w", pady=2)
         xrow = tk.Frame(inner, bg=CARD)
-        xrow.grid(row=1, column=1, sticky="ew", pady=3, padx=(12, 0))
+        xrow.grid(row=1, column=1, sticky="ew", pady=2, padx=(12, 0))
         xrow.columnconfigure(0, weight=1)
         self.var_proxy = tk.StringVar(value=cfg.get("proxy", ""))
         ttk.Entry(xrow, textvariable=self.var_proxy).grid(row=0, column=0, sticky="ew")
@@ -338,9 +341,9 @@ class App:
                  ).grid(row=0, column=1, padx=(6, 0))
 
         tk.Label(inner, text="WiFi 控制", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=2, column=0, sticky="w", pady=3)
+                 ).grid(row=2, column=0, sticky="w", pady=2)
         wrow = tk.Frame(inner, bg=CARD)
-        wrow.grid(row=2, column=1, sticky="ew", pady=3, padx=(12, 0))
+        wrow.grid(row=2, column=1, sticky="ew", pady=2, padx=(12, 0))
         self.var_wifi_ctl = tk.BooleanVar(value=bool(cfg.get("wifi_control", False)))
         ttk.Checkbutton(wrow, text="用 WiFi 推送（不走串口）", variable=self.var_wifi_ctl,
                         style="Card.TCheckbutton").grid(row=0, column=0, columnspan=4, sticky="w")
@@ -355,9 +358,9 @@ class App:
                  ).grid(row=1, column=3, padx=(6, 0), pady=(3, 0))
 
         tk.Label(inner, text="固件烧录", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=3, column=0, sticky="w", pady=3)
+                 ).grid(row=3, column=0, sticky="w", pady=2)
         frow = tk.Frame(inner, bg=CARD)
-        frow.grid(row=3, column=1, sticky="ew", pady=3, padx=(12, 0))
+        frow.grid(row=3, column=1, sticky="ew", pady=2, padx=(12, 0))
         self.btn_flash = ttk.Button(frow, text="下载程序到 8266（首次/升级）",
                                     style="Small.TButton", command=self.flash_firmware)
         self.btn_flash.pack(side="left")
@@ -366,6 +369,7 @@ class App:
 
         # ── 卡片：显示与系统 ──
         inner = self._card(colL, "显示与系统")
+        inner.columnconfigure(1, weight=1)
 
         self.var_italic_model = tk.BooleanVar(value=bool(cfg.get("italic_model", False)))
         ttk.Checkbutton(inner, text="模型名称斜体", variable=self.var_italic_model,
@@ -382,8 +386,11 @@ class App:
         ttk.Checkbutton(inner, text="上下反转（分光棱镜用：整屏上下镜像）",
                         variable=self.var_flip,
                         style="Card.TCheckbutton").grid(row=3, column=0, sticky="w", pady=2)
-        tk.Label(inner, text="（所有修改在底部点「保存并应用」后生效）", bg=CARD,
-                 fg=MUTED, font=(FONT, 9)).grid(row=4, column=0, sticky="w", pady=(2, 0))
+        self.btn_save = ttk.Button(inner, text="保存并应用", style="Accent.TButton",
+                                   command=self.save)
+        self.btn_save.grid(row=0, column=1, rowspan=4, sticky="e", padx=(16, 0))
+        tk.Label(inner, text="（改动自动保存：点击别处 / 回车立即应用，停 10 秒无操作自动应用）", bg=CARD,
+                 fg=MUTED, font=(FONT, 9)).grid(row=4, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
         # ══════════ 右列 ══════════
         # ── 卡片：8266 自联网设置 ──
@@ -452,14 +459,20 @@ class App:
         self.txt.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
 
-        # ── 底部操作行 ──
-        act = tk.Frame(root, bg=BG)
-        act.pack(fill="x", padx=14, pady=(0, 10))
-        ttk.Button(act, text="保存并应用", style="Accent.TButton",
-                   command=self.save).pack(side="left")
-        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送" % bridge.REFRESH_INTERVAL)
-        tk.Label(act, textvariable=self.var_status, bg=BG, fg="#16a34a",
-                 font=(FONT, 10)).pack(side="left", padx=(12, 0))
+        # ── 自动保存 / 应用（防抖）：改动后 10 秒无操作、回车或点击别处 立即应用 ──
+        self._dirty = False
+        self._auto_job = None
+        self._save_debounce_ms = 10000
+        for v in (self.var_model, self.var_provider, self.var_api_base, self.var_key,
+                  self.var_city, self.var_port, self.var_baud, self.var_proxy,
+                  self.var_wifi_ctl, self.var_esp_ip, self.var_italic_model,
+                  self.var_italic_weather, self.var_flip, self.var_bootwait, self.var_refresh):
+            v.trace_add("write", self._on_cfg_changed)
+        for (vs, vp) in self.wifi_vars:
+            vs.trace_add("write", self._on_cfg_changed)
+            vp.trace_add("write", self._on_cfg_changed)
+        self._bind_edit_widgets(root)
+        root.bind_all("<Button-1>", self._on_click_anywhere, add="+")
         root.bind("<Control-s>", lambda e: self.save())
 
     def _setup_style(self):
@@ -480,11 +493,11 @@ class App:
 
     def _card(self, parent, title):
         outer = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
-        outer.pack(fill="x", pady=(0, 10))
+        outer.pack(fill="x", pady=(0, 8))
         tk.Label(outer, text=title, bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")
-                 ).pack(anchor="w", padx=12, pady=(8, 2))
+                 ).pack(anchor="w", padx=12, pady=(6, 2))
         inner = tk.Frame(outer, bg=CARD)
-        inner.pack(fill="x", padx=12, pady=(0, 10))
+        inner.pack(fill="x", padx=12, pady=(0, 8))
         return inner
 
     def refresh_ports(self):
@@ -687,35 +700,85 @@ class App:
             pass
         self.root.after(200, self.pump)
 
-    def save(self):
+    # ---- 自动保存/应用（防抖）----
+    def _on_cfg_changed(self, *args):
+        self._dirty = True
+        if self._auto_job is not None:
+            try:
+                self.root.after_cancel(self._auto_job)
+            except Exception:
+                pass
+        self._auto_job = self.root.after(self._save_debounce_ms, self._auto_apply)
+
+    def _auto_apply(self):
+        self._auto_job = None
+        if self._dirty:
+            self.save(silent=True)
+
+    def _bind_edit_widgets(self, w):
+        cls = w.winfo_class()
+        if cls in ("TEntry", "TCombobox", "Entry"):
+            w.bind("<Return>", lambda e: self._apply_now(), add="+")
+            w.bind("<FocusOut>", lambda e: self._apply_now(), add="+")
+        for c in w.winfo_children():
+            self._bind_edit_widgets(c)
+
+    def _on_click_anywhere(self, event):
+        """点击非输入框位置（输入框外）→ 立即应用待保存的改动。"""
+        try:
+            if event.widget.winfo_class() in ("TEntry", "TCombobox", "Entry"):
+                return
+        except Exception:
+            pass
+        if self._dirty:
+            self.root.after(50, self._apply_now)
+
+    def _apply_now(self):
+        if not self._dirty:
+            return
+        if self._auto_job is not None:
+            try:
+                self.root.after_cancel(self._auto_job)
+            except Exception:
+                pass
+            self._auto_job = None
+        self.save(silent=True)
+
+    def _ferr(self, silent, msg):
+        if silent:
+            log("[gui] 自动保存跳过：%s" % msg)
+        else:
+            messagebox.showerror("错误", msg)
+
+    def save(self, silent=False):
         try:
             baud = int(self.var_baud.get().strip() or "115200")
         except ValueError:
-            messagebox.showerror("错误", "波特率必须是数字")
+            self._ferr(silent, "波特率必须是数字")
             return
         if not (300 <= baud <= 2000000):
-            messagebox.showerror("错误", "波特率需在 300 ~ 2000000 之间")
+            self._ferr(silent, "波特率需在 300 ~ 2000000 之间")
             return
         model = self.var_model.get().strip() or "DeepSeek"
         if len(model) > 12:
-            messagebox.showerror("错误", "模型名称最多 12 个字符")
+            self._ferr(silent, "模型名称最多 12 个字符")
             return
         if any(not (32 <= ord(c) < 127) for c in model):
-            messagebox.showerror("错误", "模型名称只能用英文/数字等 ASCII 字符（屏幕字库限制）")
+            self._ferr(silent, "模型名称只能用英文/数字等 ASCII 字符（屏幕字库限制）")
             return
         try:
             boot_wait = int(self.var_bootwait.get().strip() or "20")
             if not (0 <= boot_wait <= 60):
                 raise ValueError
         except ValueError:
-            messagebox.showerror("错误", "开机等待上位机时间需为 0~60 秒的整数（0=不等待）")
+            self._ferr(silent, "开机等待上位机时间需为 0~60 秒的整数（0=不等待）")
             return
         try:
             refresh = int(self.var_refresh.get().strip() or "180")
             if not (60 <= refresh <= 43200):
                 raise ValueError
         except ValueError:
-            messagebox.showerror("错误", "刷新频率需为 60~43200 秒的整数（默认 180=3 分钟）")
+            self._ferr(silent, "刷新频率需为 60~43200 秒的整数（默认 180=3 分钟）")
             return
         city = self.var_city.get().strip()
         city_id = ""
@@ -750,7 +813,7 @@ class App:
             with open(bridge.CONFIG_PATH, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, ensure_ascii=False, indent=2)
         except Exception as exc:
-            messagebox.showerror("错误", "保存配置失败: %s" % exc)
+            self._ferr(silent, "保存配置失败: %s" % exc)
             return
 
         bridge.CONFIG.update(cfg)
@@ -758,7 +821,17 @@ class App:
         bridge.CACHE["deepseek"] = (0.0, {"amount": None, "unit": None})
         bridge.CACHE["weather"] = (0.0, {"location": None, "days": []})
         WORKER["reopen"] = True
-        log("[gui] 配置已保存，重新连接并刷新数据…")
+        self._dirty = False
+        if self._auto_job is not None:
+            try:
+                self.root.after_cancel(self._auto_job)
+            except Exception:
+                pass
+            self._auto_job = None
+        if silent:
+            log("[gui] 配置已自动保存并应用，重新连接并刷新数据…")
+        else:
+            log("[gui] 配置已保存，重新连接并刷新数据…")
         self.var_status.set("● 已保存，重新连接中…")
 
 
