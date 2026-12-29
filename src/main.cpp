@@ -156,24 +156,32 @@ void setBootStatus(const char* s) {
   }
 }
 
-// ---- 上下反转（分光棱镜用）：翻转 ST7789 MADCTL(0x36) 的 MY 位 ----
-// 本配置（240x240 ST7789_DRIVER，rotation 0）MADCTL 基线 = TFT_MAD_BGR (0x08)；
-// 置 MY (0x80) 后页地址（行）方向反转：之后所有写入按 y 上下镜像。
-// 注意：改 MADCTL 只影响后续写入的寻址，GRAM 里的旧画面不会自己挪动 →
-// 必须整屏重画一次（开机界面 / 主界面各自重画），否则看起来等于没反转。
+// ---- 上下反转（分光棱镜用）：MY 位上下镜像 + 行偏移 80 ----
+// ST7789 的 GRAM 是 240x320，240x240 屏显示 internal row 0..239。
+// MY=1（页地址反转）后，写入行 y 会映射到内部行 319-y —— 必须有 rowstart=80 的补偿
+// （即 y+80 -> 内部 239-y），否则 y<80 的写入落到屏外、顶部 0..79 也清不到
+// （表现为：额度/天气镜像了，但时间留在原位置）。
+// 做法：setRotation(2) 让 TFT_eSPI 配好 rowstart=80，再把 MADCTL 改回
+// 只置 MY（0x88 = BGR|MY，去掉 180° 用的 MX）→ 纯上下镜像、不左右镜像。
+// 改完地址映射后 GRAM 旧画面不会动 → 必须整屏重画一次。
 void drawBootScreen();
 void renderAll();
 void applyDisplayFlip() {
-  tft.startWrite();
-  tft.writecommand(0x36);   // TFT_MADCTL
-  tft.writedata((uint8_t)(0x08 | (flipVertical ? 0x80 : 0x00)));
-  tft.endWrite();
-  if (bootDone) {                 // 主界面：整屏重画（镜像后各区域位置一致）
+  if (flipVertical) {
+    tft.setRotation(2);               // TFT_eSPI 设 rowstart=80 并写 MADCTL(MX|MY|BGR)
+    tft.startWrite();
+    tft.writecommand(0x36);           // MADCTL
+    tft.writedata(0x08 | 0x80);       // BGR | MY：只上下镜像
+    tft.endWrite();
+  } else {
+    tft.setRotation(0);               // 正常方向：MADCTL=BGR，偏移 0
+  }
+  if (bootDone) {                     // 主界面：整屏重画（镜像后各区域位置一致）
     tft.fillScreen(TFT_BLACK);
     lastClockStr[0] = 0;
     lastDateStr[0] = 0;
     renderAll();
-  } else {                        // 开机界面：重画并恢复进度段
+  } else {                            // 开机界面：重画并恢复进度段
     int keepDone = bootSegDone;
     drawBootScreen();
     if (keepDone > 0) bootProgress(keepDone);
