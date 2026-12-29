@@ -1387,6 +1387,76 @@ uint16_t tempColor(float t) {
   return TFT_BLUE;               // 深蓝（低于 -15）
 }
 
+// ---------------- 天气小图标（13x13，绘制中心 (cx,cy)）----------------
+void drawWxCloud(int cx, int cy, uint16_t col) {
+  tft.fillCircle(cx - 2, cy + 1, 2, col);
+  tft.fillCircle(cx + 1, cy, 2, col);
+  tft.fillCircle(cx + 3, cy + 2, 1, col);
+  tft.fillRect(cx - 4, cy + 1, 9, 2, col);
+}
+
+void drawWxFlake(int x, int y, uint16_t col) {
+  tft.fillRect(x - 1, y, 3, 1, col);
+  tft.fillRect(x, y - 1, 1, 3, col);
+}
+
+// 按天气标签画小图标：Sun/Clr/PCld/Cld/Fog/Drzl/Rain/Snow/Shwr/Strm；未知返回 false
+bool drawWxIcon(const char* cond, int cx, int cy) {
+  const uint16_t RAI = 0x03BF;   // 天蓝（雨滴）
+  if (strcmp(cond, "Sun") == 0) {
+    tft.fillCircle(cx, cy, 3, TFT_YELLOW);
+    tft.fillRect(cx - 6, cy, 2, 1, TFT_YELLOW); tft.fillRect(cx + 5, cy, 2, 1, TFT_YELLOW);
+    tft.fillRect(cx, cy - 6, 1, 2, TFT_YELLOW); tft.fillRect(cx, cy + 5, 1, 2, TFT_YELLOW);
+    tft.fillRect(cx - 5, cy - 5, 2, 2, TFT_YELLOW); tft.fillRect(cx + 4, cy - 5, 2, 2, TFT_YELLOW);
+    tft.fillRect(cx - 5, cy + 4, 2, 2, TFT_YELLOW); tft.fillRect(cx + 4, cy + 4, 2, 2, TFT_YELLOW);
+  } else if (strcmp(cond, "Clr") == 0) {
+    tft.fillCircle(cx, cy, 3, TFT_YELLOW);
+    tft.fillRect(cx - 6, cy, 2, 1, TFT_YELLOW); tft.fillRect(cx + 5, cy, 2, 1, TFT_YELLOW);
+    tft.fillRect(cx, cy - 6, 1, 2, TFT_YELLOW); tft.fillRect(cx, cy + 5, 1, 2, TFT_YELLOW);
+  } else if (strcmp(cond, "PCld") == 0) {
+    tft.fillCircle(cx + 2, cy - 2, 2, TFT_YELLOW);
+    tft.fillRect(cx + 2, cy - 6, 1, 1, TFT_YELLOW);
+    tft.fillRect(cx + 5, cy - 3, 1, 1, TFT_YELLOW);
+    tft.fillRect(cx + 4, cy - 5, 1, 1, TFT_YELLOW);
+    drawWxCloud(cx - 1, cy + 2, TFT_LIGHTGREY);
+  } else if (strcmp(cond, "Cld") == 0) {
+    drawWxCloud(cx, cy, TFT_LIGHTGREY);
+  } else if (strcmp(cond, "Fog") == 0) {
+    tft.fillRect(cx - 5, cy - 4, 11, 2, TFT_LIGHTGREY);
+    tft.fillRect(cx - 6, cy - 1, 13, 2, TFT_LIGHTGREY);
+    tft.fillRect(cx - 5, cy + 2, 11, 2, TFT_LIGHTGREY);
+  } else if (strcmp(cond, "Drzl") == 0) {
+    drawWxCloud(cx, cy - 3, TFT_LIGHTGREY);
+    tft.fillRect(cx - 4, cy + 2, 2, 2, RAI);
+    tft.fillRect(cx, cy + 4, 2, 2, RAI);
+    tft.fillRect(cx + 3, cy + 2, 2, 2, RAI);
+  } else if (strcmp(cond, "Rain") == 0) {
+    drawWxCloud(cx, cy - 3, TFT_LIGHTGREY);
+    tft.drawLine(cx - 3, cy + 1, cx - 4, cy + 5, RAI);
+    tft.drawLine(cx, cy + 1, cx - 1, cy + 5, RAI);
+    tft.drawLine(cx + 3, cy + 1, cx + 2, cy + 5, RAI);
+  } else if (strcmp(cond, "Snow") == 0) {
+    drawWxCloud(cx, cy - 3, TFT_LIGHTGREY);
+    drawWxFlake(cx - 4, cy + 3, TFT_WHITE);
+    drawWxFlake(cx, cy + 5, TFT_WHITE);
+    drawWxFlake(cx + 3, cy + 2, TFT_WHITE);
+  } else if (strcmp(cond, "Shwr") == 0) {
+    tft.fillTriangle(cx, cy - 6, cx - 4, cy + 1, cx + 4, cy + 1, RAI);
+    tft.fillCircle(cx, cy + 2, 3, RAI);
+  } else if (strcmp(cond, "Strm") == 0) {
+    drawWxCloud(cx, cy - 3, TFT_LIGHTGREY);
+    tft.drawLine(cx + 1, cy - 1, cx - 2, cy + 2, TFT_YELLOW);
+    tft.drawLine(cx + 2, cy - 1, cx - 1, cy + 2, TFT_YELLOW);
+    tft.drawLine(cx - 2, cy + 2, cx + 1, cy + 2, TFT_YELLOW);
+    tft.drawLine(cx - 1, cy + 2, cx, cy + 2, TFT_YELLOW);
+    tft.drawLine(cx + 1, cy + 2, cx - 1, cy + 5, TFT_YELLOW);
+    tft.drawLine(cx, cy + 2, cx - 2, cy + 5, TFT_YELLOW);
+  } else {
+    return false;
+  }
+  return true;
+}
+
 void renderWeatherArea() {
   tft.fillRect(0, 155, 240, 85, TFT_BLACK);   // 155 起：覆盖斜体标签顶部行
   if (weatherValid) {
@@ -1394,9 +1464,14 @@ void renderWeatherArea() {
     tft.setTextDatum(TC_DATUM);
     for (int i = 0; i < 3; i++) {
       int cx = i * 80 + 40;   // 列中心
-      tft.setTextDatum(TC_DATUM);
+      // 天气类型 + 右侧小图标（13px），整体居中；未知类型不留图标位
+      int cw = tft.textWidth(wd[i].cond, 4);
+      int total = (strcmp(wd[i].cond, "?") == 0) ? cw : (cw + 2 + 13);
+      int tx0 = cx - total / 2;
+      tft.setTextDatum(TL_DATUM);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);
-      tft.drawString(wd[i].cond, cx, 187, 4);
+      tft.drawString(wd[i].cond, tx0, 187, 4);
+      if (total != cw) drawWxIcon(wd[i].cond, tx0 + cw + 2 + 6, 200);
       // 温度 "最高|最低"：两个数字各自按自身温度着色，中间 2px 白色竖条分隔（比 '/' 窄，-10|-19 也不超 80px）
       char hs[8], ls[8];
       snprintf(hs, sizeof(hs), "%.0f", wd[i].tmax);
