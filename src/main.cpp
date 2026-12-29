@@ -48,6 +48,7 @@ bool dsChanged = false;
 bool weatherChanged = false;
 bool italicModel = false;     // 模型名称斜体（上位机独立开关）
 bool italicWeather = false;   // 天气部分斜体：地址 / Today / Tomorrow（上位机独立开关）
+bool flipVertical = false;    // 上下反转（分光棱镜用）：整屏上下镜像
 
 const unsigned long HOST_TIMEOUT_MS       = 120UL * 1000UL;
 const unsigned long WIFI_RETRY_MS         = 30UL * 1000UL;
@@ -59,7 +60,7 @@ bool bootDone = false;
 char bootStatus[40] = "waiting host...";
 
 // ---- 8266 自联网 WiFi 凭据（上位机下发 → 存 EEPROM，持久化）----
-#define WIFI_STORE_MAGIC 0x54574D34UL
+#define WIFI_STORE_MAGIC 0x54574D35UL
 #define WIFI_MAX 5
 #define WIFI_KEY_MAX 128
 #define WIFI_BASE_MAX 96
@@ -75,6 +76,7 @@ struct WifiStore {
   char apiBase[WIFI_BASE_MAX];    // 订阅网址（如 https://api.deepseek.com；空=官方）
   char selfCity[WIFI_CITY_MAX];   // 自取天气英文城市（空=回退 config.h SELF_CITY）
   uint8_t selfKind;               // 自取供应商 0=deepseek 1=moonshot 2=siliconflow 3=openrouter
+  uint8_t flipVertical;           // 显示上下反转（分光棱镜用）
 };
 WifiStore wifiStore;
 bool wifiStoreValid = false;
@@ -152,6 +154,16 @@ void setBootStatus(const char* s) {
       tft.drawString(bootStatus, 120, 180, 2);   // 过长（如长 SSID）回退 font 2
     }
   }
+}
+
+// ---- 上下反转（分光棱镜用）：翻转 ST7789 MADCTL(0x36) 的 MY 位 ----
+// 本配置（240x240 ST7789_DRIVER，rotation 0）MADCTL 基线 = TFT_MAD_BGR (0x08)；
+// 置 MY (0x80) 后行扫描方向反转 → GRAM 现有内容立即整体上下镜像，后续绘制坐标同样镜像
+void applyDisplayFlip() {
+  tft.startWrite();
+  tft.writecommand(0x36);   // TFT_MADCTL
+  tft.writedata((uint8_t)(0x08 | (flipVertical ? 0x80 : 0x00)));
+  tft.endWrite();
 }
 
 // ---- 开机底部横幅：黑底白字 + 红蓝斜条纹只落在字上 ----
@@ -285,12 +297,14 @@ void loadWifiStore() {
     if (wifiStore.bootWaitSec > 60) wifiStore.bootWaitSec = 20;
     if (wifiStore.refreshSec < 60 || wifiStore.refreshSec > 43200) wifiStore.refreshSec = 180;
     if (wifiStore.selfKind > 3) wifiStore.selfKind = 0;
+    wifiStore.flipVertical = wifiStore.flipVertical ? 1 : 0;
   } else {
     wifiStoreValid = false;
     memset(&wifiStore, 0, sizeof(wifiStore));
     wifiStore.bootWaitSec = 20;
     wifiStore.refreshSec = 180;
   }
+  flipVertical = wifiStoreValid && wifiStore.flipVertical;
 }
 
 // ---------------- helpers ----------------
@@ -890,6 +904,10 @@ void applyHostJson(const String& json) {
       else if (strcmp(kd, "openrouter") == 0) nk = 3;
       if (nk != wifiStore.selfKind) { wifiStore.selfKind = nk; changed = true; }
     }
+    if (!doc["flip_vertical"].isNull()) {
+      uint8_t fv = (doc["flip_vertical"] | false) ? 1 : 0;
+      if (fv != wifiStore.flipVertical) { wifiStore.flipVertical = fv; changed = true; }
+    }
     if (changed) {
       wifiStore.magic = WIFI_STORE_MAGIC;
       EEPROM.put(0, wifiStore);
@@ -902,6 +920,14 @@ void applyHostJson(const String& json) {
       Serial.print(" refresh=");
       Serial.println((int)wifiStore.refreshSec);
     }
+  }
+
+  // 显示上下反转（分光棱镜）：与下发/EEPROM 保持一致，变化立即整屏上下镜像
+  bool fvNow = wifiStoreValid && wifiStore.flipVertical;
+  if (fvNow != flipVertical) {
+    flipVertical = fvNow;
+    applyDisplayFlip();
+    Serial.printf("[flip] %s\n", flipVertical ? "on" : "off");
   }
 
   bool legacy = doc["italic"] | false;          // 兼容旧版单一 italic 字段
@@ -1392,6 +1418,7 @@ void setup() {
 
   tft.init();
   tft.setRotation(0);
+  applyDisplayFlip();            // 若 EEPROM 里 flipVertical=1，开机即上下反转
   locSpr.createSprite(80, 36);   // 加高：斜体上移后需要覆盖 151..186 区域
   drawBootScreen();              // 开机进度动画，等首帧数据后切主界面
 }

@@ -64,6 +64,7 @@ DEFAULT_CONFIG = {
     "model": "DeepSeek",
     "italic_model": False,
     "italic_weather": False,
+    "flip_vertical": False,
     "wifi_list": [],
     "boot_wait_sec": 20,
     "refresh_sec": 180,
@@ -119,6 +120,7 @@ def load_config():
             cfg["italic_weather"] = legacy
     cfg["italic_model"] = bool(cfg.get("italic_model", False))
     cfg["italic_weather"] = bool(cfg.get("italic_weather", False))
+    cfg["flip_vertical"] = bool(cfg.get("flip_vertical", False))   # 上下反转（分光棱镜用）
     # ---- 8266 自联网设置 ----
     def _clampi(v, lo, hi, dflt):
         try:
@@ -443,6 +445,7 @@ def build_snapshot():
         "model": CONFIG.get("model") or "DeepSeek",
         "italic_model": bool(CONFIG.get("italic_model", False)),
         "italic_weather": bool(CONFIG.get("italic_weather", False)),
+        "flip_vertical": bool(CONFIG.get("flip_vertical", False)),
         "wifi": CONFIG.get("wifi_list", []),
         "boot_wait": int(CONFIG.get("boot_wait_sec", 20)),
         "refresh": int(CONFIG.get("refresh_sec", 180)),

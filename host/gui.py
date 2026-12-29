@@ -288,8 +288,12 @@ class App:
         ttk.Checkbutton(inner, text="开机自启（登录 Windows 时自动启动本上位机）",
                         variable=self.var_autostart, command=self.toggle_autostart,
                         style="Card.TCheckbutton").grid(row=2, column=0, sticky="w", pady=2)
+        self.var_flip = tk.BooleanVar(value=bool(cfg.get("flip_vertical", False)))
+        ttk.Checkbutton(inner, text="上下反转（分光棱镜用：整屏上下镜像）",
+                        variable=self.var_flip,
+                        style="Card.TCheckbutton").grid(row=3, column=0, sticky="w", pady=2)
         tk.Label(inner, text="（所有修改在底部点「保存并应用」后生效）", bg=CARD,
-                 fg=MUTED, font=(FONT, 9)).grid(row=3, column=0, sticky="w", pady=(2, 0))
+                 fg=MUTED, font=(FONT, 9)).grid(row=4, column=0, sticky="w", pady=(2, 0))
 
         # ══════════ 右列 ══════════
         # ── 卡片：8266 自联网设置 ──
@@ -561,6 +565,7 @@ class App:
             "model": model,
             "italic_model": bool(self.var_italic_model.get()),
             "italic_weather": bool(self.var_italic_weather.get()),
+            "flip_vertical": bool(self.var_flip.get()),
             "wifi_list": [
                 {"ssid": vs.get().strip(), "pass": vp.get()}
                 for (vs, vp) in self.wifi_vars if vs.get().strip()

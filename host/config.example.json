@@ -10,6 +10,7 @@
   "model": "DeepSeek",
   "italic_model": false,
   "italic_weather": false,
+  "flip_vertical": false,
   "wifi_list": [],
   "boot_wait_sec": 20,
   "refresh_sec": 180
