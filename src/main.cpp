@@ -142,45 +142,47 @@ void setBootStatus(const char* s) {
   }
 }
 
-// ---- 开机底部横幅：白底 + 流星条纹（左上→右下，红/蓝不等量、不等宽、无规律）+ 斜体 Powered by ----
+// ---- 开机底部横幅：黑底白字 + 红蓝斜条纹只落在字上 ----
+// 条纹全部同角度（45°，左上→右下），不等宽（12/8/10/6/11px），红 3 条 / 蓝 2 条（数量不等）
+// 用 16-bit sprite 做遮罩：先在 sprite 里画白色文字，再只对字形像素按条纹上色 → 黑底不受影响
 #define BOOT_BAND_Y 204
 #define BOOT_BAND_H 36
-uint32_t bootRngState = 0x5EED1234UL;   // 种子选定后红 11 条 / 蓝 7 条，横向铺满、纵向铺满
 
-uint32_t bootRand() {
-  bootRngState = bootRngState * 1664525UL + 1013904223UL;
-  return (bootRngState >> 16) & 0x7FFF;
-}
-
-void drawMeteorBand() {
-  tft.fillRect(0, BOOT_BAND_Y, 240, BOOT_BAND_H, TFT_WHITE);   // 白底
-  tft.setViewport(0, BOOT_BAND_Y, 240, BOOT_BAND_H, false);    // 条纹裁剪在白底横幅内
-  static const uint16_t reds[3]  = {0xF800, 0xD000, 0xA800};   // 亮红 / 红 / 暗红
-  static const uint16_t blues[3] = {0x001F, 0x02DF, 0x0193};   // 蓝 / 亮蓝 / 深蓝
-  for (int k = 0; k < 18; k++) {
-    uint32_t r1 = bootRand(), r2 = bootRand(), r3 = bootRand();
-    bool isRed = (r1 % 100) < 55;                    // 红多蓝少（不等量）
-    uint16_t col = isRed ? reds[(r1 / 100) % 3] : blues[(r1 / 100) % 3];
-    int w   = 1 + (int)(r2 % 3);                     // 宽 1..3（不等宽）
-    int len = 16 + (int)((r2 / 3) % 40);             // 长 16..55（不等长）
-    int slope = 4 + (int)(r3 % 5);                   // 每 10px 下移 4..8px（左上→右下）
-    int x1 = (int)((r3 / 5) % 226) - 8;
-    int y1 = BOOT_BAND_Y + 1 + (int)((r3 / 1130) % 8);
-    for (int i = 0; i < len; i++) {                  // 尾部细 → 头部粗（流星拖尾）
-      int x = x1 + i;
-      int y = y1 + (i * slope) / 10;
-      int th = 1 + ((w - 1) * i) / len;
-      tft.fillRect(x, y - th / 2, 1, th, col);
-    }
-    int hx = x1 + len, hy = y1 + (len * slope) / 10;
-    tft.fillRect(hx - 1, hy - w / 2, 2, w, col);     // 流星头
+void drawPoweredBanner() {
+  TFT_eSprite spr(&tft);
+  spr.setColorDepth(16);
+  if (!spr.createSprite(240, BOOT_BAND_H)) {   // 内存不足 → 退回纯白字
+    tft.setFreeFont(&FreeSansBoldOblique12pt7b);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.drawString("Powered by S&Ss", 120, BOOT_BAND_Y + BOOT_BAND_H / 2);
+    return;
   }
-  tft.resetViewport();
-  // 文字：与 Desktop Widget 同字号（12pt）、斜体、黑字透明底压在条纹上
-  tft.setFreeFont(&FreeSansBoldOblique12pt7b);
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(TFT_BLACK);
-  tft.drawString("Powered by S&Ss", 120, BOOT_BAND_Y + BOOT_BAND_H / 2);
+  spr.fillSprite(TFT_BLACK);
+  spr.setFreeFont(&FreeSansBoldOblique12pt7b);
+  spr.setTextDatum(MC_DATUM);
+  spr.setTextColor(TFT_WHITE);
+  spr.drawString("Powered by S&Ss", 120, BOOT_BAND_H / 2);
+
+  struct Stripe { int16_t q0, q1; uint16_t col; };   // 条带按 q = x - y 划分（45° 左上→右下）
+  static const Stripe stripes[] = {
+    { 22, 34, TFT_RED }, { 62, 70, 0x033F }, { 96, 106, TFT_RED },
+    { 132, 138, 0x033F }, { 166, 177, TFT_RED },
+  };
+  for (int y = 0; y < BOOT_BAND_H; y++) {
+    for (int x = 0; x < 240; x++) {
+      if (spr.readPixel(x, y) == 0) continue;        // 黑底不画：条纹只在字上起作用
+      int q = x - y;
+      for (unsigned k = 0; k < sizeof(stripes) / sizeof(stripes[0]); k++) {
+        if (q >= stripes[k].q0 && q < stripes[k].q1) {
+          spr.drawPixel(x, y, stripes[k].col);
+          break;
+        }
+      }
+    }
+  }
+  spr.pushSprite(0, BOOT_BAND_Y);
+  spr.deleteSprite();
 }
 
 void drawBootScreen() {
@@ -196,7 +198,7 @@ void drawBootScreen() {
   bootSegDone = 0;
   bootSegAnim = 0;
   drawBootSegments();
-  drawMeteorBand();
+  drawPoweredBanner();
   setBootStatus(bootStatus);
 }
 
