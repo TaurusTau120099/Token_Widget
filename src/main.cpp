@@ -919,7 +919,7 @@ void applyHostJson(const String& json) {
       const char* kd = self["kind"] | "";
       if (strcmp(sk, wifiStore.apiKey) != 0) { strncpy(wifiStore.apiKey, sk, WIFI_KEY_MAX - 1); wifiStore.apiKey[WIFI_KEY_MAX - 1] = 0; changed = true; }
       if (strcmp(sb, wifiStore.apiBase) != 0) { strncpy(wifiStore.apiBase, sb, WIFI_BASE_MAX - 1); wifiStore.apiBase[WIFI_BASE_MAX - 1] = 0; changed = true; }
-      if (strcmp(sc, wifiStore.selfCity) != 0) { strncpy(wifiStore.selfCity, sc, WIFI_CITY_MAX - 1); wifiStore.selfCity[WIFI_CITY_MAX - 1] = 0; changed = true; }
+      if (sc[0] && strcmp(sc, wifiStore.selfCity) != 0) { strncpy(wifiStore.selfCity, sc, WIFI_CITY_MAX - 1); wifiStore.selfCity[WIFI_CITY_MAX - 1] = 0; changed = true; }
       uint8_t nk = 0;
       if (strcmp(kd, "moonshot") == 0) nk = 1;
       else if (strcmp(kd, "siliconflow") == 0) nk = 2;
@@ -986,8 +986,8 @@ void applyHostJson(const String& json) {
     }
     weatherValid = true;
   } else {
-    if (weatherValid) weatherChanged = true;   // 有效→无效也要触发重绘（显示 N/A）
-    weatherValid = false;
+    // 天气缺失（上位机抓取失败/缓存为空）：保留上一次有效天气，不刷成 N/A
+    // （从未拿到过天气时 weatherValid 本来为 false，仍显示 N/A）
   }
 
   Serial.printf("[serial] ok weather=%s\n", weatherValid ? weatherLoc.c_str() : "none");
