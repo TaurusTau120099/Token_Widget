@@ -119,12 +119,14 @@ def worker_loop():
                 ser = None
             WORKER["reopen"] = False
             try:
-                ser = bridge.serial.Serial(cfg["serial_port"], int(cfg["baud"]), timeout=1)
-                try:
-                    ser.dtr = False
-                    ser.rts = False
-                except Exception:
-                    pass
+                # 先设好 DTR/RTS 再 open，避免打开瞬间的默认电平把板子复位
+                ser = bridge.serial.Serial()
+                ser.port = cfg["serial_port"]
+                ser.baudrate = int(cfg["baud"])
+                ser.timeout = 1
+                ser.dtr = False
+                ser.rts = False
+                ser.open()
                 log("[host] serial open %s @ %d" % (cfg["serial_port"], int(cfg["baud"])))
                 last_push = 0.0
             except Exception as exc:
@@ -227,7 +229,10 @@ class App:
         crow.grid(row=4, column=1, sticky="ew", pady=3, padx=(12, 0))
         crow.columnconfigure(0, weight=1)
         self.city_map = {}
-        self.city_pick = None
+        # 按现有配置恢复 city_id，否则重启后改别的参数再保存会把 city_id 清空
+        _cid = str(cfg.get("city_id") or "").strip()
+        _city = str(cfg.get("city") or "").strip()
+        self.city_pick = (_city, _cid) if (_city and _cid) else None
         self.var_city = tk.StringVar(value=cfg.get("city", ""))
         self.cmb_city = ttk.Combobox(crow, textvariable=self.var_city)
         self.cmb_city.grid(row=0, column=0, sticky="ew")
@@ -250,8 +255,10 @@ class App:
         ports = [p.device for p in list_ports.comports()] if list_ports else []
         if self.var_port.get() not in ports:
             ports = [self.var_port.get()] + ports
-        ttk.Combobox(prow, textvariable=self.var_port, values=ports, width=10
-                     ).pack(side="left")
+        # postcommand：每次展开下拉都重新扫描串口，热插拔无需重启 GUI
+        self.cmb_port = ttk.Combobox(prow, textvariable=self.var_port, values=ports,
+                                     width=10, postcommand=self.refresh_ports)
+        self.cmb_port.pack(side="left")
         tk.Label(prow, text="波特率", bg=CARD, fg=TEXT, font=(FONT, 10)
                  ).pack(side="left", padx=(16, 6))
         self.var_baud = tk.StringVar(value=str(cfg.get("baud", 115200)))
@@ -380,6 +387,13 @@ class App:
         inner = tk.Frame(outer, bg=CARD)
         inner.pack(fill="x", padx=12, pady=(0, 10))
         return inner
+
+    def refresh_ports(self):
+        ports = [p.device for p in list_ports.comports()] if list_ports else []
+        cur = self.var_port.get().strip()
+        if cur and cur not in ports:
+            ports = [cur] + ports
+        self.cmb_port.configure(values=ports)
 
     def provider_selected(self, event=None):
         name = self.var_provider.get().strip()

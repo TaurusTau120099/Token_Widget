@@ -59,8 +59,11 @@ bool bootDone = false;
 char bootStatus[40] = "waiting host...";
 
 // ---- 8266 自联网 WiFi 凭据（上位机下发 → 存 EEPROM，持久化）----
-#define WIFI_STORE_MAGIC 0x54574D33UL
+#define WIFI_STORE_MAGIC 0x54574D34UL
 #define WIFI_MAX 5
+#define WIFI_KEY_MAX 128
+#define WIFI_BASE_MAX 96
+#define WIFI_CITY_MAX 24
 struct WifiEntry { char ssid[33]; char pass[65]; };
 struct WifiStore {
   uint32_t magic;
@@ -68,9 +71,10 @@ struct WifiStore {
   uint8_t bootWaitSec;   // 0-60；0 = 不等上位机直接连 WiFi
   uint16_t refreshSec;   // 60-43200
   WifiEntry list[WIFI_MAX];
-  char apiKey[80];       // 上位机下发的 API Key（自取用；空=回退 config.h）
-  char apiBase[72];      // 订阅网址（如 https://api.deepseek.com；空=官方）
-  char selfCity[24];     // 自取天气英文城市（空=回退 config.h SELF_CITY）
+  char apiKey[WIFI_KEY_MAX];      // 上位机下发的 API Key（自取用；空=回退 config.h）
+  char apiBase[WIFI_BASE_MAX];    // 订阅网址（如 https://api.deepseek.com；空=官方）
+  char selfCity[WIFI_CITY_MAX];   // 自取天气英文城市（空=回退 config.h SELF_CITY）
+  uint8_t selfKind;               // 自取供应商 0=deepseek 1=moonshot 2=siliconflow 3=openrouter
 };
 WifiStore wifiStore;
 bool wifiStoreValid = false;
@@ -122,14 +126,15 @@ void loadWifiStore() {
     wifiStore.list[i].ssid[32] = 0;
     wifiStore.list[i].pass[64] = 0;
   }
-  wifiStore.apiKey[79] = 0;
-  wifiStore.apiBase[71] = 0;
-  wifiStore.selfCity[23] = 0;
+  wifiStore.apiKey[WIFI_KEY_MAX - 1] = 0;
+  wifiStore.apiBase[WIFI_BASE_MAX - 1] = 0;
+  wifiStore.selfCity[WIFI_CITY_MAX - 1] = 0;
   if (wifiStore.magic == WIFI_STORE_MAGIC) {
     wifiStoreValid = true;
     if (wifiStore.count > WIFI_MAX) wifiStore.count = 0;
     if (wifiStore.bootWaitSec > 60) wifiStore.bootWaitSec = 20;
     if (wifiStore.refreshSec < 60 || wifiStore.refreshSec > 43200) wifiStore.refreshSec = 180;
+    if (wifiStore.selfKind > 3) wifiStore.selfKind = 0;
   } else {
     wifiStoreValid = false;
     memset(&wifiStore, 0, sizeof(wifiStore));
@@ -237,65 +242,65 @@ void connectWiFi() {
   }
 }
 
+// SNTP 完成回调：由 settimeofday_cb 在 delay()/yield 时触发。
+// 用它判断“本次 NTP 是否真的返回”，否则每日 0 点重对齐时 time() 本来就有效，
+// 会在发出请求后立刻误判为已同步。
+volatile bool ntpSyncFlag = false;
+void onNtpSynced() { ntpSyncFlag = true; }
+
 void syncTimeNTP() {
   setBootStatus("NTP sync...");
+  ntpSyncFlag = false;
   configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
   unsigned long start = millis();
   while (millis() - start < 5000) {
     readSerial();
     if (hostOnline) return;
-    if (time(nullptr) > 1600000000) {
-      timeSynced = true;
-      time_t t = time(nullptr);
-      struct tm* tm = localtime(&t);
-      lastSyncDay = tm->tm_yday;
+    if (ntpSyncFlag) {
+      timeSynced = (time(nullptr) > 1600000000);
+      if (timeSynced) {
+        time_t t = time(nullptr);
+        struct tm* tm = localtime(&t);
+        lastSyncDay = tm->tm_yday;
+        Serial.println("[ntp] synced");
+      }
       return;
     }
     delay(250);
   }
-  timeSynced = (time(nullptr) > 1600000000);
+  // 超时：保留原状态；若时钟本身已有效（如软复位保留的 RTC 时间）也视为已同步，
+  // 并记下今天，避免 0 点对齐条件反复触发阻塞等待
+  if (time(nullptr) > 1600000000) {
+    timeSynced = true;
+    time_t t = time(nullptr);
+    struct tm* tm = localtime(&t);
+    lastSyncDay = tm->tm_yday;
+  }
 }
 
-bool fetchDeepSeekSelf() {
-  setBootStatus("loading data...");
-  // 自取用 API 地址/Key：优先上位机下发（EEPROM），空则回退 config.h
-  const char* base = wifiStore.apiBase[0] ? wifiStore.apiBase : "https://api.deepseek.com";
-  const char* key = wifiStore.apiKey[0] ? wifiStore.apiKey : DEEPSEEK_API_KEY;
-  const char* hs = base;
-  if (strncmp(hs, "https://", 8) == 0) hs += 8;
-  else if (strncmp(hs, "http://", 7) == 0) hs += 7;
-  char host[80];
-  size_t hostLen = strcspn(hs, "/");
-  if (hostLen > sizeof(host) - 1) hostLen = sizeof(host) - 1;
-  memcpy(host, hs, hostLen);
-  host[hostLen] = 0;
-  const char* basePath = hs + hostLen;
-
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(12000);
-  client.setBufferSizes(512, 512);
-  if (!client.connect(host, 443)) return false;   // 失败保留上次有效值，不抹成 N/A
-
-  String path = String(basePath) + "/user/balance";
-  client.print("GET ");
-  client.print(path);
-  client.print(" HTTP/1.0\r\n");
-  client.printf("Host: %s\r\n", host);
-  client.print("User-Agent: ESP8266\r\n");
-  client.printf("Authorization: Bearer %s\r\n", key);
-  client.print("Accept: application/json\r\nConnection: close\r\n\r\n");
-
-  String body = "";
+// 极简 HTTP GET（HTTP/1.0，避免 chunked 编码）：HTTP 200 时 body 为响应体。
+// bearer 非空时附带 Authorization 头。读循环穿插读串口（上位机恢复立即放弃）+ 15s 总超时。
+template <typename ClientT>
+bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path, String& body,
+                const char* bearer = nullptr) {
+  if (!c.connect(host, port)) return false;
+  c.print("GET ");
+  c.print(path);
+  c.print(" HTTP/1.0\r\n");   // 1.0：避免服务器用 chunked 编码（我们的极简读取器不解析 chunk）
+  c.printf("Host: %s\r\n", host);
+  c.print("User-Agent: ESP8266\r\nAccept: application/json\r\n");
+  if (bearer && bearer[0]) c.printf("Authorization: Bearer %s\r\n", bearer);
+  c.print("Connection: close\r\n\r\n");
+  body = "";
   bool bodyStarted = false;
   int status = 0;
   unsigned long t0 = millis();
-  while (client.connected() || client.available()) {
+  while (c.connected() || c.available()) {
     readSerial();
-    if (hostOnline) { client.stop(); return false; }   // 上位机恢复 → 放弃自取
-    if (millis() - t0 > 15000UL) break;                // 总超时
-    if (client.available()) {
-      String line = client.readStringUntil('\n');
+    if (hostOnline) { c.stop(); return false; }   // 上位机恢复 → 放弃自取
+    if (millis() - t0 > 15000UL) break;           // 总超时
+    if (c.available()) {
+      String line = c.readStringUntil('\n');
       line.trim();
       if (!bodyStarted) {
         if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
@@ -305,21 +310,111 @@ bool fetchDeepSeekSelf() {
       delay(1);   // 无数据让出 CPU
     }
   }
-  client.stop();
-  if (status != 200) return false;
+  c.stop();
+  return status == 200;
+}
+
+// 解析订阅网址：scheme://host[:port][/path]（scheme 省略按 https；端口省略按 443/80）
+bool parseBaseUrl(const char* base, bool& https, char* host, size_t hostSz, uint16_t& port, String& path) {
+  https = true;
+  port = 443;
+  const char* p = base;
+  if (strncmp(p, "https://", 8) == 0) {
+    p += 8;
+  } else if (strncmp(p, "http://", 7) == 0) {
+    https = false;
+    port = 80;
+    p += 7;
+  }
+  size_t hl = 0;
+  while (p[hl] && p[hl] != '/' && p[hl] != ':') hl++;
+  if (hl == 0 || hl >= hostSz) return false;
+  memcpy(host, p, hl);
+  host[hl] = 0;
+  p += hl;
+  if (*p == ':') {
+    p++;
+    long pv = 0;
+    while (*p >= '0' && *p <= '9') { pv = pv * 10 + (*p - '0'); p++; }
+    if (pv > 0 && pv < 65536) port = (uint16_t)pv;
+  }
+  path = p;
+  while (path.length() > 0 && path.charAt(path.length() - 1) == '/') path.remove(path.length() - 1);
+  return true;
+}
+
+// JSON 数字或字符串数字 → float
+float jsonToFloat(JsonVariant v) {
+  if (v.is<const char*>()) return atof(v.as<const char*>());
+  return v.as<float>();
+}
+
+bool fetchDeepSeekSelf() {
+  setBootStatus("loading data...");
+  // 自取用 API 地址/Key/供应商：优先上位机下发（EEPROM），空则回退 config.h
+  const char* base = wifiStore.apiBase[0] ? wifiStore.apiBase : "https://api.deepseek.com";
+  const char* key = wifiStore.apiKey[0] ? wifiStore.apiKey : DEEPSEEK_API_KEY;
+  bool https;
+  char host[80];
+  uint16_t port;
+  String basePath;
+  if (!parseBaseUrl(base, https, host, sizeof(host), port, basePath)) return false;
+
+  uint8_t kind = wifiStoreValid ? wifiStore.selfKind : 0;
+  const char* ep = "/user/balance";              // deepseek / 自定义（兼容格式）
+  if (kind == 1) ep = "/v1/users/me/balance";    // moonshot
+  else if (kind == 2) ep = "/v1/user/info";      // siliconflow
+  else if (kind == 3) ep = "/v1/credits";        // openrouter
+  String path = basePath + ep;
+
+  String body;
+  bool ok;
+  if (https) {
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setTimeout(12000);
+    client.setBufferSizes(512, 512);
+    ok = httpGetVia(client, host, port, path, body, key);
+  } else {
+    WiFiClient client;
+    client.setTimeout(8000);
+    ok = httpGetVia(client, host, port, path, body, key);
+  }
+  if (!ok) return false;   // 失败保留上次有效值，不抹成 N/A
 
   JsonDocument doc;
   if (deserializeJson(doc, body) != DeserializationError::Ok) return false;
-  JsonArray infos = doc["balance_infos"].as<JsonArray>();
-  if (infos.isNull() || infos.size() == 0) return false;
-  JsonObject first = infos[0].as<JsonObject>();
-  String amt = first["total_balance"] | "0";
-  dsUnit = first["currency"] | "CNY";
-  dsValue = atof(amt.c_str());
+  float val = 0;
+  String unit = "CNY";
+  if (kind == 1) {         // moonshot: data.available_balance
+    JsonObject data = doc["data"].as<JsonObject>();
+    if (data.isNull() || data["available_balance"].isNull()) return false;
+    val = jsonToFloat(data["available_balance"]);
+    unit = (strstr(host, "moonshot.ai") || strstr(host, "moonshot.com")) ? "USD" : "CNY";
+  } else if (kind == 2) {  // siliconflow: data.totalBalance
+    JsonObject data = doc["data"].as<JsonObject>();
+    if (data.isNull() || data["totalBalance"].isNull()) return false;
+    val = jsonToFloat(data["totalBalance"]);
+    unit = "CNY";
+  } else if (kind == 3) {  // openrouter: data.total_credits - data.total_usage
+    JsonObject data = doc["data"].as<JsonObject>();
+    if (data.isNull() || data["total_credits"].isNull() || data["total_usage"].isNull()) return false;
+    val = jsonToFloat(data["total_credits"]) - jsonToFloat(data["total_usage"]);
+    unit = "USD";
+  } else {                 // deepseek: balance_infos[0].total_balance
+    JsonArray infos = doc["balance_infos"].as<JsonArray>();
+    if (infos.isNull() || infos.size() == 0) return false;
+    JsonObject first = infos[0].as<JsonObject>();
+    if (first["total_balance"].isNull()) return false;
+    val = jsonToFloat(first["total_balance"]);
+    unit = first["currency"] | "CNY";
+  }
+  dsValue = val;
+  dsUnit = unit;
   dsValid = true;
   dsChanged = true;
   ensureDayBase();
-  Serial.printf("[self] DeepSeek %s %s\n", amt.c_str(), dsUnit.c_str());
+  Serial.printf("[self] DeepSeek %.2f %s\n", dsValue, dsUnit.c_str());
   return true;
 }
 
@@ -356,37 +451,6 @@ const char* weatherLabelSelf(int code) {
   if (code == 85 || code == 86) return "Snow";
   if (code >= 95 && code <= 99) return "Strm";
   return "?";
-}
-
-template <typename ClientT>
-bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path, String& body) {
-  if (!c.connect(host, port)) return false;
-  c.print("GET ");
-  c.print(path);
-  c.print(" HTTP/1.0\r\n");   // 1.0：避免服务器用 chunked 编码（我们的极简读取器不解析 chunk）
-  c.printf("Host: %s\r\n", host);
-  c.print("User-Agent: ESP8266\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
-  body = "";
-  bool bodyStarted = false;
-  int status = 0;
-  unsigned long t0 = millis();
-  while (c.connected() || c.available()) {
-    readSerial();
-    if (hostOnline) { c.stop(); return false; }   // 上位机恢复 → 放弃自取
-    if (millis() - t0 > 15000UL) break;           // 总超时
-    if (c.available()) {
-      String line = c.readStringUntil('\n');
-      line.trim();
-      if (!bodyStarted) {
-        if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
-        else if (line.length() == 0) bodyStarted = true;
-      } else body += line;
-    } else {
-      delay(1);
-    }
-  }
-  c.stop();
-  return status == 200;
 }
 
 bool httpsGetSelf(const char* host, const String& path, String& body) {
@@ -590,9 +654,15 @@ void applyHostJson(const String& json) {
       const char* sk = self["key"] | "";
       const char* sb = self["base"] | "";
       const char* sc = self["city"] | "";
-      if (strcmp(sk, wifiStore.apiKey) != 0) { strncpy(wifiStore.apiKey, sk, 79); wifiStore.apiKey[79] = 0; changed = true; }
-      if (strcmp(sb, wifiStore.apiBase) != 0) { strncpy(wifiStore.apiBase, sb, 71); wifiStore.apiBase[71] = 0; changed = true; }
-      if (strcmp(sc, wifiStore.selfCity) != 0) { strncpy(wifiStore.selfCity, sc, 23); wifiStore.selfCity[23] = 0; changed = true; }
+      const char* kd = self["kind"] | "";
+      if (strcmp(sk, wifiStore.apiKey) != 0) { strncpy(wifiStore.apiKey, sk, WIFI_KEY_MAX - 1); wifiStore.apiKey[WIFI_KEY_MAX - 1] = 0; changed = true; }
+      if (strcmp(sb, wifiStore.apiBase) != 0) { strncpy(wifiStore.apiBase, sb, WIFI_BASE_MAX - 1); wifiStore.apiBase[WIFI_BASE_MAX - 1] = 0; changed = true; }
+      if (strcmp(sc, wifiStore.selfCity) != 0) { strncpy(wifiStore.selfCity, sc, WIFI_CITY_MAX - 1); wifiStore.selfCity[WIFI_CITY_MAX - 1] = 0; changed = true; }
+      uint8_t nk = 0;
+      if (strcmp(kd, "moonshot") == 0) nk = 1;
+      else if (strcmp(kd, "siliconflow") == 0) nk = 2;
+      else if (strcmp(kd, "openrouter") == 0) nk = 3;
+      if (nk != wifiStore.selfKind) { wifiStore.selfKind = nk; changed = true; }
     }
     if (changed) {
       wifiStore.magic = WIFI_STORE_MAGIC;
@@ -704,6 +774,7 @@ void drawDeltaNumber() {
   if (ad < 10.0f)       snprintf(buf, sizeof(buf), "%.2f", ad);
   else if (ad < 100.0f) snprintf(buf, sizeof(buf), "%.1f", ad);
   else                  snprintf(buf, sizeof(buf), "%.0f", ad);
+  tft.fillRect(160, 113, 80, 36, TFT_BLACK);   // 清掉上次（滚动/更宽数字）的残留（不碰 y=152 分割线）
   tft.setFreeFont(&FreeSansBold18pt7b);
   tft.setTextDatum(TC_DATUM);
   tft.setTextColor(col, TFT_BLACK);
@@ -746,8 +817,8 @@ void drawBalanceScrolling() {
   tft.setTextColor(TFT_GREEN);            // 透明底（自己负责清区）
   int unit = tft.textWidth(buf, 6) + 40;
   int off = balScroll % unit;
-  tft.fillRect(0, 110, 160, 48, TFT_BLACK);
-  tft.setViewport(0, 110, 160, 48, false);  // 裁剪到左区：右溢部分不再画到 DAY 区
+  tft.fillRect(0, 110, 160, 42, TFT_BLACK);          // 110..151：不碰 y=152 分割线 2 和 y=155 斜体标签
+  tft.setViewport(0, 110, 160, 42, false);           // 裁剪到左区：右溢部分不再画到 DAY 区
   tft.drawString(buf, 4 - off, 110, 6);
   tft.drawString(buf, 4 - off + unit, 110, 6);
   tft.resetViewport();
@@ -824,8 +895,7 @@ void renderClock() {
   tft.setTextDatum(TL_DATUM);
   tft.setTextFont(6);
   tft.setTextColor(TFT_WHITE);   // 透明背景：不带黑底，避免盖住上移后的日期
-  int totalW = tft.textWidth(t, 6);
-  int x = 120 - totalW / 2;
+  int x = 4;   // 左对齐：右侧留给状态区（电池 / COM / WiFi）
   bool tail = false;
   for (int i = 0; i < 8; i++) {
     char ch[2] = { t[i], 0 };
@@ -838,18 +908,93 @@ void renderClock() {
     x += cw;
   }
 
-  // 日期：跨天变化才重画
+  // 日期：跨天变化才重画（左对齐，只清日期区，保留右栏状态图标）
   if (strcmp(d, lastDateStr) != 0) {
     strcpy(lastDateStr, d);
-    tft.fillRect(0, 44, 240, 28, TFT_BLACK);
-    tft.setTextDatum(MC_DATUM);
+    tft.fillRect(0, 44, 190, 28, TFT_BLACK);
+    tft.setTextDatum(ML_DATUM);
     tft.setTextFont(4);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.drawString(d, 120, 58, 4);                // 日期星期上移 6px，靠近时间
+    tft.drawString(d, 4, 58, 4);                  // 日期星期上移 6px，靠近时间
     tft.fillRect(0, 72, 240, 3, TFT_DARKGREY);   // 分割线 1（覆盖文字）
   }
 
   strcpy(lastClockStr, t);
+}
+
+// ---------------- 右栏状态区：电池（A0 留接口）+ COM / WiFi 图标 ----------------
+// 时间/日期左对齐后，右侧竖排：上=电池百分比，中=COM 图标，下=WiFi 图标（二者可共存）
+// ESP8266 有一个 10-bit ADC（NodeMCU 的 A0 引脚，板载分压量程 0~3.2V）。
+// 接电池分压后把 BAT_ENABLED 改 1，并按实际分压比调整 BAT_DIVIDER。
+#define BAT_ENABLED 0
+#define BAT_ADC_MV_MAX 3200    // A0 引脚满量程电压（mV）
+#define BAT_DIVIDER 2.0f       // 电池电压 / A0 引脚电压（外部分压比）
+#define BAT_V_MIN 3.0f         // 0% 对应电压
+#define BAT_V_MAX 4.2f         // 100% 对应电压
+#define BAT_PRESENT_V 1.5f     // 低于此电压视为未接电池（不显示）
+bool statComDrawn = false;
+bool statWifiDrawn = false;
+int statBatPct = -2;           // -2 = 尚未绘制
+
+int readBatteryPct() {
+  int raw = analogRead(A0);
+  float vbat = raw * (BAT_ADC_MV_MAX / 1023.0f) / 1000.0f * BAT_DIVIDER;
+  if (vbat < BAT_PRESENT_V) return -1;
+  int pct = (int)((vbat - BAT_V_MIN) / (BAT_V_MAX - BAT_V_MIN) * 100.0f + 0.5f);
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return pct;
+}
+
+void drawBatteryPct(int pct) {
+  tft.fillRect(198, 0, 42, 20, TFT_BLACK);   // 时钟右端约到 x=196，留 1px 间隙
+  if (pct < 0) return;
+  char b[12];
+  snprintf(b, sizeof(b), "%d%%", pct);
+  tft.setTextDatum(TR_DATUM);
+  tft.setTextFont(2);
+  tft.setTextColor(pct <= 15 ? TFT_RED : TFT_WHITE, TFT_BLACK);
+  tft.drawString(b, 238, 2, 2);
+}
+
+void drawComIcon(bool on) {
+  uint16_t col = on ? TFT_GREEN : TFT_DARKGREY;
+  tft.fillRect(203, 22, 30, 20, TFT_BLACK);
+  tft.drawRoundRect(208, 26, 20, 12, 2, col);   // 小接头
+  for (int i = 0; i < 3; i++) {                 // 两排触点
+    tft.fillRect(211 + i * 5, 29, 2, 2, col);
+    tft.fillRect(209 + i * 5, 33, 2, 2, col);
+  }
+}
+
+void drawWifiIcon(bool on) {
+  uint16_t col = on ? TFT_GREEN : TFT_DARKGREY;
+  tft.fillRect(203, 53, 30, 19, TFT_BLACK);
+  int cx = 218, cy = 67;
+  for (int k = 1; k <= 2; k++) {
+    int r = k * 5;                              // 两条弧：r=5 / 10
+    for (int d = -50; d <= 50; d += 2) {        // 以正上方为 0°，±50° 扇形
+      float a = (float)d * 0.0174533f;
+      int px = cx + (int)lroundf((float)r * sinf(a));
+      int py = cy - (int)lroundf((float)r * cosf(a));
+      tft.fillRect(px - 1, py - 1, 2, 2, col);
+    }
+  }
+  tft.fillCircle(cx, cy, 2, col);               // 中心点
+}
+
+// force=true 用于整屏重画后；否则只在状态变化时重画对应图标
+void drawStatusColumn(bool force) {
+  bool comOn = hostOnline;
+  bool wifiOn = (WiFi.status() == WL_CONNECTED);
+  if (force || comOn != statComDrawn) { statComDrawn = comOn; drawComIcon(comOn); }
+  if (force || wifiOn != statWifiDrawn) { statWifiDrawn = wifiOn; drawWifiIcon(wifiOn); }
+#if BAT_ENABLED
+  int pct = readBatteryPct();
+#else
+  int pct = -1;
+#endif
+  if (force || pct != statBatPct) { statBatPct = pct; drawBatteryPct(pct); }
 }
 
 void renderDeepSeekArea() {
@@ -922,6 +1067,7 @@ void renderAll() {
   lastClockStr[0] = 0;
   lastDateStr[0] = 0;
   renderClock();
+  drawStatusColumn(true);
 }
 
 void setup() {
@@ -929,6 +1075,7 @@ void setup() {
   Serial.setRxBufferSize(1024);
   delay(200);
   setupTimeZone();
+  settimeofday_cb(onNtpSynced);
 
   loadWifiStore();
 
@@ -1027,6 +1174,13 @@ void loop() {
         drawColLabel(c, labels[c]);
       }
     }
+  }
+
+  // 右栏状态区（COM / WiFi / 电池）：每 500ms 检查一次，状态变化才重画
+  static unsigned long lastStatusMs = 0;
+  if (now - lastStatusMs > 500) {
+    lastStatusMs = now;
+    drawStatusColumn(false);
   }
 
   renderClock();

@@ -5,7 +5,7 @@ Fetches DeepSeek balance and 3-day weather (yesterday / today / tomorrow) and
 pushes the combined JSON to the ESP8266 over serial (COM10) every 10s.
 
 Fetch schedule (to reduce network overhead):
-  - DeepSeek: cached, refreshed every 5 minutes.
+  - DeepSeek: cached, refreshed every refresh_sec (default 180s).
   - Weather:  cached, refreshed every 4 hours.
   - The pushed `ts` is fresh each cycle (used by the ESP8266 for its
     once-a-day midnight clock alignment).
@@ -152,12 +152,16 @@ def make_opener(proxy):
     return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def http_get_json(url, headers=None, retries=2):
+DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def http_get_json(url, headers=None, retries=2, opener=None):
+    op = opener or OPENER
     last = None
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers=headers or {}, method="GET")
-            with OPENER.open(req, timeout=REQUEST_TIMEOUT) as resp:
+            with op.open(req, timeout=REQUEST_TIMEOUT) as resp:
                 raw = resp.read()
             return json.loads(raw.decode("utf-8"))
         except Exception as exc:
@@ -284,7 +288,8 @@ def get_location():
         except Exception as exc:
             print("[weather] geocoding failed: %s" % exc, flush=True)
     try:
-        data = http_get_json(IP_LOOKUP_URL)
+        # IP 定位强制直连，避免代理/VPN 让定位跑偏
+        data = http_get_json(IP_LOOKUP_URL, opener=DIRECT_OPENER)
         if data.get("status") == "success":
             name = data.get("city") or data.get("regionName") or "?"
             return data["lat"], data["lon"], to_ascii(name)
@@ -395,6 +400,7 @@ def build_snapshot():
             "key": CONFIG.get("deepseek_key", "") or "",
             "base": CONFIG.get("api_base", "") or "",
             "city": (wx or {}).get("location") or "",
+            "kind": _provider_kind(CONFIG.get("api_base") or "", CONFIG.get("provider", "")),
         },
         "deepseek": cached("deepseek", int(CONFIG.get("refresh_sec", 180)), fetch_deepseek),
         "weather": wx,
@@ -414,12 +420,14 @@ def main():
     while True:
         if ser is None:
             try:
-                ser = serial.Serial(CONFIG["serial_port"], CONFIG["baud"], timeout=1)
-                try:
-                    ser.dtr = False
-                    ser.rts = False
-                except Exception:
-                    pass
+                # 先设好 DTR/RTS 再 open，避免打开瞬间的默认电平把板子复位
+                ser = serial.Serial()
+                ser.port = CONFIG["serial_port"]
+                ser.baudrate = CONFIG["baud"]
+                ser.timeout = 1
+                ser.dtr = False
+                ser.rts = False
+                ser.open()
                 print("[host] serial open %s @ %d" % (CONFIG["serial_port"], CONFIG["baud"]),
                       flush=True)
             except Exception as exc:
