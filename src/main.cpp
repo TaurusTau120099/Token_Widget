@@ -197,7 +197,7 @@ void buildStripes() {
     rng = rng * 1664525UL + 1013904223UL;
     if ((((rng >> 16) & 0x7FFF) % 4) == 0) continue;   // 25% 不插蓝线
     rng = rng * 1664525UL + 1013904223UL;
-    int bw = 1 + (int)(((rng >> 16) & 0x7FFF) % 2);
+    int bw = 3 + (int)(((rng >> 16) & 0x7FFF) % 4);   // 蓝线加粗 3 倍：3..6px
     int be = q + bw; if (be > 214) be = 214;
     stripes[nStripes].q0 = (int16_t)q; stripes[nStripes].q1 = (int16_t)be;
     stripes[nStripes].col = 0x033F;
@@ -337,47 +337,77 @@ void syncClockIfNeeded(uint32_t ts) {
 }
 
 void readSerial();   // 前置声明（阻塞等待期间穿插读串口）
+void uiTick();       // 主界面 UI 刷新（时钟/滚动/状态栏），阻塞等待期间也由 readSerial 驱动
 
-bool tryWiFi(const char* ssid, const char* pass) {
-  char st[40];
-  snprintf(st, sizeof(st), "WiFi: %s", ssid);
-  setBootStatus(st);
-  Serial.printf("Trying WiFi [%s] ...\n", ssid);
-  WiFi.begin(ssid, pass);
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
-    readSerial();
-    if (hostOnline) { WiFi.disconnect(); return false; }   // 上位机恢复 → 放弃 WiFi
-    delay(500);
-    Serial.print(".");
+// ---------------- 后台 WiFi / NTP（非阻塞状态机）----------------
+// 上位机（串口）优先——它快；主界面显示后仍偷偷把 WiFi 连上（不等上位机掉线），
+// 上位机一掉线即可立刻走自取。所有等待都不阻塞主循环，界面（秒/滚动）保持刷新。
+int wifiCandCount() {
+  int n = 0;
+  if (wifiStoreValid) {
+    for (int i = 0; i < wifiStore.count && i < WIFI_MAX; i++)
+      if (wifiStore.list[i].ssid[0]) n++;
   }
-  Serial.println();
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("Connected -> %s\n", WiFi.localIP().toString().c_str());
-    bootProgress(1);
-    return true;
+  return n + (int)(sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]));
+}
+
+bool wifiCandGet(int idx, const char*& ssid, const char*& pass) {
+  if (wifiStoreValid) {
+    for (int i = 0; i < wifiStore.count && i < WIFI_MAX; i++) {
+      if (!wifiStore.list[i].ssid[0]) continue;
+      if (idx == 0) { ssid = wifiStore.list[i].ssid; pass = wifiStore.list[i].pass; return true; }
+      idx--;
+    }
   }
-  WiFi.disconnect();
-  delay(300);
+  int n = (int)(sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]));
+  if (idx >= 0 && idx < n) { ssid = WIFI_SSIDS[idx]; pass = WIFI_PASS; return true; }
   return false;
 }
 
-void connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.disconnect();
-  delay(100);
-  // 上位机下发的 WiFi 列表（EEPROM，按优先级）优先；失败再试 config.h 里的
-  if (wifiStoreValid) {
-    for (int i = 0; i < wifiStore.count && i < WIFI_MAX; i++) {
-      if (hostOnline) return;
-      if (wifiStore.list[i].ssid[0] && tryWiFi(wifiStore.list[i].ssid, wifiStore.list[i].pass)) return;
+bool wifiTrying = false;
+bool wifiModeSet = false;
+int wifiTryIdx = 0;
+unsigned long wifiTryStartMs = 0;
+
+// 每个候选 SSID 给 10s；一轮全失败后等 WIFI_RETRY_MS 重新开始；连上后静默保持
+void wifiService(unsigned long now, bool hostSilent) {
+  if (!bootDone && !hostSilent) return;       // 还在等上位机，先不连 WiFi
+  bool connected = (WiFi.status() == WL_CONNECTED);
+  if (wifiTrying) {
+    if (connected) {
+      wifiTrying = false;
+      wifiTryIdx = 0;                         // 以后掉线从第一个候选重来
+      lastWifiTryMs = 0;
+      Serial.printf("\nConnected -> %s\n", WiFi.localIP().toString().c_str());
+      bootProgress(1);
+      return;
     }
+    if (now - wifiTryStartMs < 10000UL) return;   // 继续等这次尝试
+    Serial.println();
+    WiFi.disconnect();
+    wifiTrying = false;                       // 超时 → 接着试下一个候选
   }
-  int n = sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]);
-  for (int i = 0; i < n; i++) {
-    if (hostOnline) return;
-    if (tryWiFi(WIFI_SSIDS[i], WIFI_PASS)) return;
+  if (connected) { bootProgress(1); return; }
+  int total = wifiCandCount();
+  if (total <= 0) return;
+  if (wifiTryIdx >= total) {                  // 本轮试完 → 退避
+    if (lastWifiTryMs != 0 && now - lastWifiTryMs < WIFI_RETRY_MS) return;
+    wifiTryIdx = 0;
   }
+  const char* ssid = nullptr;
+  const char* pass = nullptr;
+  if (!wifiCandGet(wifiTryIdx, ssid, pass)) { wifiTryIdx = 0; return; }
+  if (!wifiModeSet) { WiFi.mode(WIFI_STA); wifiModeSet = true; delay(50); }
+  WiFi.disconnect();
+  WiFi.begin(ssid, pass);
+  char st[40];
+  snprintf(st, sizeof(st), "WiFi: %s", ssid);
+  setBootStatus(st);                          // 仅开机界面时生效
+  Serial.printf("Trying WiFi [%s] ...\n", ssid);
+  wifiTrying = true;
+  wifiTryStartMs = now;
+  wifiTryIdx++;
+  if (wifiTryIdx >= total) lastWifiTryMs = now;   // 最后一个候选已发出：作为本轮结束时间
 }
 
 // SNTP 完成回调：由 settimeofday_cb 在 delay()/yield 时触发。
@@ -386,15 +416,15 @@ void connectWiFi() {
 volatile bool ntpSyncFlag = false;
 void onNtpSynced() { ntpSyncFlag = true; }
 
-void syncTimeNTP() {
-  setBootStatus("NTP sync...");
-  ntpSyncFlag = false;
-  configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
-  unsigned long start = millis();
-  while (millis() - start < 5000) {
-    readSerial();
-    if (hostOnline) return;
+bool ntpPending = false;
+unsigned long lastNtpKickMs = 0;
+
+// 非阻塞 NTP：发起后主循环轮询回调标志；8s 超时放弃（保留原状态）
+void ntpService(unsigned long now) {
+  if (WiFi.status() != WL_CONNECTED) return;
+  if (ntpPending) {
     if (ntpSyncFlag) {
+      ntpPending = false;
       timeSynced = (time(nullptr) > 1600000000);
       if (timeSynced) {
         time_t t = time(nullptr);
@@ -403,17 +433,34 @@ void syncTimeNTP() {
         Serial.println("[ntp] synced");
         bootProgress(2);
       }
-      return;
+    } else if (now - lastNtpKickMs > 8000UL) {
+      ntpPending = false;
+      if (time(nullptr) > 1600000000) {       // 超时但时钟本身有效（RTC / 上位机给过）
+        timeSynced = true;
+        time_t t = time(nullptr);
+        struct tm* tm = localtime(&t);
+        lastSyncDay = tm->tm_yday;
+      }
     }
-    delay(250);
+    return;
   }
-  // 超时：保留原状态；若时钟本身已有效（如软复位保留的 RTC 时间）也视为已同步，
-  // 并记下今天，避免 0 点对齐条件反复触发阻塞等待
-  if (time(nullptr) > 1600000000) {
-    timeSynced = true;
-    time_t t = time(nullptr);
-    struct tm* tm = localtime(&t);
-    lastSyncDay = tm->tm_yday;
+  bool need = false;
+  if (!timeSynced) {
+    need = true;                              // 开机首次校时
+  } else {
+    time_t tt = time(nullptr);
+    if (tt > 1600000000) {
+      struct tm* tm = localtime(&tt);
+      if (tm->tm_hour == 0 && tm->tm_yday != lastSyncDay) need = true;   // 每天 0 点重对齐
+    }
+  }
+  if (need && (lastNtpKickMs == 0 || now - lastNtpKickMs > 5000UL)) {
+    if (!bootDone) setBootStatus("NTP sync...");
+    ntpSyncFlag = false;
+    configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
+    ntpPending = true;
+    lastNtpKickMs = now;
+    Serial.println("[ntp] request");
   }
 }
 
@@ -874,7 +921,7 @@ void readSerial() {
       if (serialLine.length() > 4096) serialLine = "";
     }
   }
-  bootTick();   // 开机进度条动画（阻塞等待的 readSerial 调用也能驱动）
+  uiTick();   // 开机阶段=进度动画；主界面阶段=时钟/滚动/状态栏（阻塞等待中也保持刷新）
 }
 
 // ---------------- rendering ----------------
@@ -1244,6 +1291,53 @@ void renderAll() {
   drawStatusColumn(true);
 }
 
+// 主界面 UI 刷新：时钟（秒）/ 滚动动画 / 区域重绘 / 状态栏。
+// 主循环每 10ms 调一次；阻塞等待（HTTP 读循环等）期间由 readSerial() 调用，
+// 保证界面秒数和滚动不停，显示沿用断线前最后一次有效的余额/天气。
+void uiTick() {
+  if (!bootDone) { bootTick(); return; }
+  unsigned long now = millis();
+  checkDailyBaseReset();
+  if (dsChanged) {
+    dsChanged = false;
+    renderDeepSeekArea();
+  }
+  if (weatherChanged) {
+    weatherChanged = false;
+    renderWeatherArea();
+  }
+  if (dsValid && balScrollMode && now - lastBalScrollMs > 30) {
+    lastBalScrollMs = now;
+    balScroll += 1;
+    drawBalanceScrolling();
+  }
+  if (dsValid && dayBaseValid && deltaScrollMode && now - lastDeltaScrollMs > 30) {
+    lastDeltaScrollMs = now;
+    deltaScroll += 1;
+    drawDeltaNumber();
+  }
+  if (weatherValid && now - lastLocScrollMs > 30) {
+    lastLocScrollMs = now;
+    const char* labels[3] = {weatherLoc.c_str(), "Today", "Tomorrow"};
+    for (int c = 0; c < 3; c++) {
+      int w = labelWidth(labels[c]);
+      if (w > 74) {
+        int unit = w + 30;
+        colScroll[c] += 1;
+        if (colScroll[c] >= unit) colScroll[c] -= unit;   // 无缝循环
+        drawColLabel(c, labels[c]);
+      }
+    }
+  }
+  // 右栏状态区（COM / WiFi / 电池）：每 500ms 检查一次，状态变化才重画
+  static unsigned long lastStatusMs = 0;
+  if (now - lastStatusMs > 500) {
+    lastStatusMs = now;
+    drawStatusColumn(false);
+  }
+  renderClock();
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.setRxBufferSize(1024);
@@ -1268,37 +1362,29 @@ void loop() {
     hostOnline = false;
   }
 
-  // 上位机离线（或开机 20s 无数据）→ 8266 自行连 WiFi 取余额 + 天气（限频，避免连续 HTTPS 阻塞界面）
+  // 上位机离线（或开机等待超时）判定
   bool hostSilent = (lastHostDataMs > 0) ? (now - lastHostDataMs > HOST_TIMEOUT_MS)
                                          : (now > (unsigned long)wifiStore.bootWaitSec * 1000UL);
-  if (!hostOnline && hostSilent) {
-    if (WiFi.status() != WL_CONNECTED) {
-      if (lastWifiTryMs == 0 || now - lastWifiTryMs > WIFI_RETRY_MS) {
-        lastWifiTryMs = now;
-        connectWiFi();
-      }
-    } else {
-      bootProgress(1);
-      if (!timeSynced) syncTimeNTP();
-      // 自行联网模式下每天 0 点 NTP 重对齐
-      time_t tt = time(nullptr);
-      if (tt > 1600000000) {
-        struct tm* tm = localtime(&tt);
-        if (tm->tm_hour == 0 && tm->tm_yday != lastSyncDay) syncTimeNTP();
-      }
-      unsigned long dsIv = (unsigned long)wifiStore.refreshSec * 1000UL;
-      if (!hostOnline && (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= dsIv)) {
-        bool okds = fetchDeepSeekSelf();
-        lastSelfFetchMs = okds ? now : (now - dsIv + 60000UL);  // 失败 60s 后重试
-      }
-      if (!hostOnline && (lastWeatherSelfMs == 0 || now - lastWeatherSelfMs >= WEATHER_SELF_INTERVAL_MS)) {
-        bool okwx = fetchWeatherSelf();
-        lastWeatherSelfMs = okwx ? now : (now - WEATHER_SELF_INTERVAL_MS + 60000UL);
-      }
+
+  // 后台非阻塞：WiFi 连接 + NTP。主界面显示后（无论上位机是否在线）都偷偷保持 WiFi 连接；
+  // 开机等待超时（ms）时也开始连，边连边动画，不卡界面
+  wifiService(now, hostSilent);
+  ntpService(now);
+
+  // 上位机离线且 WiFi 已连 → 8266 自取余额 / 天气（限频；失败保留断线前最后一次有效值）
+  if (!hostOnline && hostSilent && WiFi.status() == WL_CONNECTED) {
+    unsigned long dsIv = (unsigned long)wifiStore.refreshSec * 1000UL;
+    if (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= dsIv) {
+      bool okds = fetchDeepSeekSelf();
+      lastSelfFetchMs = okds ? now : (now - dsIv + 60000UL);  // 失败 60s 后重试
+    }
+    if (lastWeatherSelfMs == 0 || now - lastWeatherSelfMs >= WEATHER_SELF_INTERVAL_MS) {
+      bool okwx = fetchWeatherSelf();
+      lastWeatherSelfMs = okwx ? now : (now - WEATHER_SELF_INTERVAL_MS + 60000UL);
     }
   }
 
-  // 开机进度动画阶段：首帧数据到达才切到主界面
+  // 开机进度阶段：首帧数据到达才切到主界面
   if (!bootDone) {
     if (dsChanged || weatherChanged || dsValid || weatherValid) {
       bootProgress(BOOT_SEGS);
@@ -1317,49 +1403,6 @@ void loop() {
     }
   }
 
-  checkDailyBaseReset();
-
-  if (dsChanged) {
-    dsChanged = false;
-    renderDeepSeekArea();
-  }
-  if (weatherChanged) {
-    weatherChanged = false;
-    renderWeatherArea();
-  }
-
-  if (dsValid && balScrollMode && now - lastBalScrollMs > 30) {
-    lastBalScrollMs = now;
-    balScroll += 1;
-    drawBalanceScrolling();
-  }
-  if (dsValid && dayBaseValid && deltaScrollMode && now - lastDeltaScrollMs > 30) {
-    lastDeltaScrollMs = now;
-    deltaScroll += 1;
-    drawDeltaNumber();
-  }
-
-  if (weatherValid && now - lastLocScrollMs > 30) {
-    lastLocScrollMs = now;
-    const char* labels[3] = {weatherLoc.c_str(), "Today", "Tomorrow"};
-    for (int c = 0; c < 3; c++) {
-      int w = labelWidth(labels[c]);
-      if (w > 74) {
-        int unit = w + 30;
-        colScroll[c] += 1;
-        if (colScroll[c] >= unit) colScroll[c] -= unit;   // 无缝循环
-        drawColLabel(c, labels[c]);
-      }
-    }
-  }
-
-  // 右栏状态区（COM / WiFi / 电池）：每 500ms 检查一次，状态变化才重画
-  static unsigned long lastStatusMs = 0;
-  if (now - lastStatusMs > 500) {
-    lastStatusMs = now;
-    drawStatusColumn(false);
-  }
-
-  renderClock();
+  uiTick();
   delay(10);
 }
