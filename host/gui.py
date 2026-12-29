@@ -152,8 +152,8 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("Desktop Token Share 上位机")
-        root.geometry("700x1000")
-        root.minsize(640, 700)
+        root.geometry("920x680")
+        root.minsize(860, 620)
         root.configure(bg=BG)
 
         self._setup_style()
@@ -167,23 +167,46 @@ class App:
         tk.Label(head, text="上位机 · DeepSeek 余额 / 天气 → ESP8266", bg=ACCENT,
                  fg="#dbeafe", font=(FONT, 9)).pack(side="left", padx=(10, 0), pady=(16, 10))
 
-        body = tk.Frame(root, bg=BG)
-        body.pack(fill="both", expand=True, padx=14, pady=10)
+        main = tk.Frame(root, bg=BG)
+        main.pack(fill="both", expand=True, padx=14, pady=10)
+        main.columnconfigure(0, weight=1, uniform="col")
+        main.columnconfigure(1, weight=1, uniform="col")
+        main.rowconfigure(0, weight=1)
+        colL = tk.Frame(main, bg=BG)
+        colL.grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        colR = tk.Frame(main, bg=BG)
+        colR.grid(row=0, column=1, sticky="nsew", padx=(7, 0))
 
+        # ══════════ 左列 ══════════
         # ── 卡片：模型与账号 ──
-        inner = self._card(body, "模型与账号")
+        inner = self._card(colL, "模型与账号")
         inner.columnconfigure(1, weight=1)
 
         tk.Label(inner, text="模型名称（屏幕显示）", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=0, column=0, sticky="w", pady=4)
+                 ).grid(row=0, column=0, sticky="w", pady=3)
         self.var_model = tk.StringVar(value=cfg.get("model", "DeepSeek"))
         ttk.Entry(inner, textvariable=self.var_model).grid(
-            row=0, column=1, sticky="ew", pady=4, padx=(12, 0))
+            row=0, column=1, sticky="ew", pady=3, padx=(12, 0))
 
-        tk.Label(inner, text="DeepSeek API Key", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=1, column=0, sticky="w", pady=4)
+        tk.Label(inner, text="供应商", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=1, column=0, sticky="w", pady=3)
+        self.provider_presets = bridge.PROVIDERS
+        prov_names = [p["name"] for p in self.provider_presets] + ["自定义"]
+        self.var_provider = tk.StringVar(value=cfg.get("provider", "DeepSeek 官方"))
+        self.cmb_provider = ttk.Combobox(inner, textvariable=self.var_provider, values=prov_names)
+        self.cmb_provider.grid(row=1, column=1, sticky="ew", pady=3, padx=(12, 0))
+        self.cmb_provider.bind("<<ComboboxSelected>>", self.provider_selected)
+
+        tk.Label(inner, text="订阅网址", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=2, column=0, sticky="w", pady=3)
+        self.var_api_base = tk.StringVar(value=cfg.get("api_base", "https://api.deepseek.com"))
+        ttk.Entry(inner, textvariable=self.var_api_base).grid(
+            row=2, column=1, sticky="ew", pady=3, padx=(12, 0))
+
+        tk.Label(inner, text="API Key", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=3, column=0, sticky="w", pady=3)
         krow = tk.Frame(inner, bg=CARD)
-        krow.grid(row=1, column=1, sticky="ew", pady=4, padx=(12, 0))
+        krow.grid(row=3, column=1, sticky="ew", pady=3, padx=(12, 0))
         krow.columnconfigure(0, weight=1)
         self.var_key = tk.StringVar(value=cfg.get("deepseek_key", ""))
         self.ent_key = ttk.Entry(krow, textvariable=self.var_key, show="*")
@@ -194,9 +217,9 @@ class App:
                         ).grid(row=0, column=1, padx=(8, 0))
 
         tk.Label(inner, text="天气城市", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=2, column=0, sticky="w", pady=4)
+                 ).grid(row=4, column=0, sticky="w", pady=3)
         crow = tk.Frame(inner, bg=CARD)
-        crow.grid(row=2, column=1, sticky="ew", pady=4, padx=(12, 0))
+        crow.grid(row=4, column=1, sticky="ew", pady=3, padx=(12, 0))
         crow.columnconfigure(0, weight=1)
         self.city_map = {}
         self.var_city = tk.StringVar(value=cfg.get("city", ""))
@@ -206,17 +229,17 @@ class App:
         self.cmb_city.bind("<Return>", lambda e: self.search_city())
         ttk.Button(crow, text="搜索", style="Small.TButton",
                    command=self.search_city).grid(row=0, column=1, padx=(6, 0))
-        tk.Label(crow, text="留空 = IP 定位", bg=CARD, fg=MUTED, font=(FONT, 9)
-                 ).grid(row=0, column=2, padx=(8, 0))
+        tk.Label(crow, text="留空=IP定位", bg=CARD, fg=MUTED, font=(FONT, 9)
+                 ).grid(row=0, column=2, padx=(6, 0))
 
         # ── 卡片：串口连接 ──
-        inner = self._card(body, "串口连接")
+        inner = self._card(colL, "串口连接")
         inner.columnconfigure(1, weight=1)
 
         tk.Label(inner, text="串口 / 波特率", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=0, column=0, sticky="w", pady=4)
+                 ).grid(row=0, column=0, sticky="w", pady=3)
         prow = tk.Frame(inner, bg=CARD)
-        prow.grid(row=0, column=1, sticky="ew", pady=4, padx=(12, 0))
+        prow.grid(row=0, column=1, sticky="ew", pady=3, padx=(12, 0))
         self.var_port = tk.StringVar(value=cfg.get("serial_port", "COM10"))
         ports = [p.device for p in list_ports.comports()] if list_ports else []
         if self.var_port.get() not in ports:
@@ -229,17 +252,35 @@ class App:
         ttk.Entry(prow, textvariable=self.var_baud, width=9).pack(side="left")
 
         tk.Label(inner, text="代理", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=1, column=0, sticky="w", pady=4)
+                 ).grid(row=1, column=0, sticky="w", pady=3)
         xrow = tk.Frame(inner, bg=CARD)
-        xrow.grid(row=1, column=1, sticky="ew", pady=4, padx=(12, 0))
+        xrow.grid(row=1, column=1, sticky="ew", pady=3, padx=(12, 0))
         xrow.columnconfigure(0, weight=1)
         self.var_proxy = tk.StringVar(value=cfg.get("proxy", ""))
         ttk.Entry(xrow, textvariable=self.var_proxy).grid(row=0, column=0, sticky="ew")
-        tk.Label(xrow, text="留空 = 直连", bg=CARD, fg=MUTED, font=(FONT, 9)
-                 ).grid(row=0, column=1, padx=(8, 0))
+        tk.Label(xrow, text="留空=直连", bg=CARD, fg=MUTED, font=(FONT, 9)
+                 ).grid(row=0, column=1, padx=(6, 0))
 
-        # ── 卡片：8266 自联网设置（WiFi×5 优先级 + 等待时间 + 刷新频率 → EEPROM）──
-        inner = self._card(body, "8266 自联网设置（上位机关闭时自动连接）")
+        # ── 卡片：显示与系统 ──
+        inner = self._card(colL, "显示与系统")
+
+        self.var_italic_model = tk.BooleanVar(value=bool(cfg.get("italic_model", False)))
+        ttk.Checkbutton(inner, text="模型名称斜体", variable=self.var_italic_model,
+                        style="Card.TCheckbutton").grid(row=0, column=0, sticky="w", pady=2)
+        self.var_italic_weather = tk.BooleanVar(value=bool(cfg.get("italic_weather", False)))
+        ttk.Checkbutton(inner, text="天气部分斜体（地址 / Today / Tomorrow）",
+                        variable=self.var_italic_weather,
+                        style="Card.TCheckbutton").grid(row=1, column=0, sticky="w", pady=2)
+        self.var_autostart = tk.BooleanVar(value=autostart_enabled())
+        ttk.Checkbutton(inner, text="开机自启（登录 Windows 时自动启动本上位机）",
+                        variable=self.var_autostart, command=self.toggle_autostart,
+                        style="Card.TCheckbutton").grid(row=2, column=0, sticky="w", pady=2)
+        tk.Label(inner, text="（所有修改在底部点「保存并应用」后生效）", bg=CARD,
+                 fg=MUTED, font=(FONT, 9)).grid(row=3, column=0, sticky="w", pady=(2, 0))
+
+        # ══════════ 右列 ══════════
+        # ── 卡片：8266 自联网设置 ──
+        inner = self._card(colR, "8266 自联网设置（上位机关闭时自动连接）")
         inner.columnconfigure(1, weight=1)
         inner.columnconfigure(2, weight=1)
 
@@ -249,31 +290,35 @@ class App:
         for i in range(5):
             ssid = wl[i]["ssid"] if i < len(wl) else ""
             pw = wl[i]["pass"] if i < len(wl) else ""
-            tk.Label(inner, text="WiFi %d%s" % (i + 1, "（优先）" if i == 0 else ""),
+            tk.Label(inner, text="WiFi %d%s" % (i + 1, " ★" if i == 0 else ""),
                      bg=CARD, fg=TEXT, font=(FONT, 10)
                      ).grid(row=i, column=0, sticky="w", pady=2)
             vs = tk.StringVar(value=ssid)
             vp = tk.StringVar(value=pw)
             self.wifi_vars.append((vs, vp))
-            ttk.Entry(inner, textvariable=vs).grid(row=i, column=1, sticky="ew", pady=2, padx=(10, 6))
+            ttk.Entry(inner, textvariable=vs).grid(row=i, column=1, sticky="ew", pady=2, padx=(8, 5))
             pe = ttk.Entry(inner, textvariable=vp, show="*")
             pe.grid(row=i, column=2, sticky="ew", pady=2)
             self.wifi_pass_entries.append(pe)
+
         brow = tk.Frame(inner, bg=CARD)
         brow.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(8, 0))
         tk.Label(brow, text="开机等待上位机", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left")
         self.var_bootwait = tk.StringVar(value=str(cfg.get("boot_wait_sec", 20)))
         ttk.Entry(brow, textvariable=self.var_bootwait, width=4).pack(side="left", padx=(4, 2))
-        tk.Label(brow, text="秒（0-60，0=不等）", bg=CARD, fg=MUTED,
+        tk.Label(brow, text="秒（0-60，0=不等直接连 WiFi）", bg=CARD, fg=MUTED,
                  font=(FONT, 9)).pack(side="left")
-        tk.Label(brow, text="   刷新频率", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left")
+
+        brow1 = tk.Frame(inner, bg=CARD)
+        brow1.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        tk.Label(brow1, text="刷新频率", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left")
         self.var_refresh = tk.StringVar(value=str(cfg.get("refresh_sec", 180)))
-        ttk.Entry(brow, textvariable=self.var_refresh, width=6).pack(side="left", padx=(4, 2))
-        tk.Label(brow, text="秒（60-43200，默认 180）", bg=CARD, fg=MUTED,
+        ttk.Entry(brow1, textvariable=self.var_refresh, width=6).pack(side="left", padx=(22, 2))
+        tk.Label(brow1, text="秒（60-43200，默认 180=3 分钟）", bg=CARD, fg=MUTED,
                  font=(FONT, 9)).pack(side="left")
 
         brow2 = tk.Frame(inner, bg=CARD)
-        brow2.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        brow2.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(4, 0))
         self.var_show_wifi = tk.BooleanVar(value=False)
         ttk.Checkbutton(brow2, text="显示密码", variable=self.var_show_wifi,
                         command=self.toggle_wifi_pass, style="Card.TCheckbutton"
@@ -281,51 +326,29 @@ class App:
         tk.Label(brow2, text="保存后经串口写入 8266（EEPROM，断电不丢）", bg=CARD, fg=MUTED,
                  font=(FONT, 9)).pack(side="left", padx=(10, 0))
 
-        # ── 卡片：显示选项 ──
-        inner = self._card(body, "显示选项")
-        self.var_italic_model = tk.BooleanVar(value=bool(cfg.get("italic_model", False)))
-        ttk.Checkbutton(inner, text="模型名称斜体", variable=self.var_italic_model,
-                        style="Card.TCheckbutton").pack(side="left")
-        self.var_italic_weather = tk.BooleanVar(value=bool(cfg.get("italic_weather", False)))
-        ttk.Checkbutton(inner, text="天气部分斜体（地址 / Today / Tomorrow）",
-                        variable=self.var_italic_weather,
-                        style="Card.TCheckbutton").pack(side="left", padx=(20, 0))
-        tk.Label(inner, text="（斜体修改后点「保存并应用」生效）", bg=CARD, fg=MUTED,
-                 font=(FONT, 9)).pack(side="right")
-
-        inner = tk.Frame(body, bg=CARD)
-        inner.pack(fill="x", pady=(0, 8))
-        inner.configure(highlightbackground=BORDER, highlightthickness=1)
-        pad = tk.Frame(inner, bg=CARD)
-        pad.pack(fill="x", padx=12, pady=8)
-        self.var_autostart = tk.BooleanVar(value=autostart_enabled())
-        ttk.Checkbutton(pad, text="开机自启（登录 Windows 时自动启动本上位机）",
-                        variable=self.var_autostart, command=self.toggle_autostart,
-                        style="Card.TCheckbutton").pack(side="left")
-
-        # ── 操作行 ──
-        act = tk.Frame(body, bg=BG)
-        act.pack(fill="x", pady=(2, 8))
-        ttk.Button(act, text="保存并应用", style="Accent.TButton",
-                   command=self.save).pack(side="left")
-        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送一次" % bridge.REFRESH_INTERVAL)
-        tk.Label(act, textvariable=self.var_status, bg=BG, fg="#16a34a",
-                 font=(FONT, 10)).pack(side="left", padx=(12, 0))
-
-        # ── 日志 ──
-        logf = tk.Frame(body, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
+        # ── 运行日志（右列，撑满剩余高度）──
+        logf = tk.Frame(colR, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         logf.pack(fill="both", expand=True)
         tk.Label(logf, text="运行日志", bg=CARD, fg=ACCENT, font=(FONT, 10, "bold")
                  ).pack(anchor="w", padx=12, pady=(6, 2))
         holder = tk.Frame(logf, bg=CARD)
         holder.pack(fill="both", expand=True, padx=10, pady=(0, 8))
-        self.txt = tk.Text(holder, height=6, state="disabled", wrap="none",
+        self.txt = tk.Text(holder, height=8, state="disabled", wrap="none",
                            bg=LOG_BG, fg=LOG_FG, font=("Consolas", 9), relief="flat",
                            padx=8, pady=6, insertbackground=LOG_FG)
         self.txt.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(holder, orient="vertical", command=self.txt.yview)
         self.txt.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
+
+        # ── 底部操作行 ──
+        act = tk.Frame(root, bg=BG)
+        act.pack(fill="x", padx=14, pady=(0, 10))
+        ttk.Button(act, text="保存并应用", style="Accent.TButton",
+                   command=self.save).pack(side="left")
+        self.var_status = tk.StringVar(value="● 运行中 · 每 %d 秒推送一次" % bridge.REFRESH_INTERVAL)
+        tk.Label(act, textvariable=self.var_status, bg=BG, fg="#16a34a",
+                 font=(FONT, 10)).pack(side="left", padx=(12, 0))
 
     def _setup_style(self):
         st = ttk.Style()
@@ -351,6 +374,14 @@ class App:
         inner = tk.Frame(outer, bg=CARD)
         inner.pack(fill="x", padx=12, pady=(0, 10))
         return inner
+
+    def provider_selected(self, event=None):
+        name = self.var_provider.get().strip()
+        for p in self.provider_presets:
+            if p["name"] == name:
+                self.var_api_base.set(p["url"])
+                return
+        # 自定义：保留当前订阅网址供手动修改
 
     def toggle_key(self):
         self.ent_key.configure(show="" if self.var_show.get() else "*")
@@ -467,6 +498,8 @@ class App:
             "baud": baud,
             "proxy": self.var_proxy.get().strip(),
             "deepseek_key": self.var_key.get().strip(),
+            "provider": self.var_provider.get().strip() or "DeepSeek 官方",
+            "api_base": self.var_api_base.get().strip().rstrip("/"),
             "city": self.var_city.get().strip(),
             "model": model,
             "italic_model": bool(self.var_italic_model.get()),

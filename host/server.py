@@ -39,6 +39,14 @@ FAIL_RETRY = 30        # 抓取失败后多久再试（秒）
 
 DEEPSEEK_BALANCE_URL = "https://api.deepseek.com/user/balance"
 IP_LOOKUP_URL = "http://ip-api.com/json/?fields=status,country,regionName,city,lat,lon"
+
+# 供应商预设：名称 / 订阅网址（API base）/ 余额解析类型
+PROVIDERS = [
+    {"name": "DeepSeek 官方", "url": "https://api.deepseek.com", "kind": "deepseek"},
+    {"name": "Moonshot (Kimi)", "url": "https://api.moonshot.cn", "kind": "moonshot"},
+    {"name": "SiliconFlow 国际", "url": "https://api.siliconflow.com", "kind": "siliconflow"},
+    {"name": "OpenRouter", "url": "https://openrouter.ai/api", "kind": "openrouter"},
+]
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 GEOCODING_GET_URL = "https://geocoding-api.open-meteo.com/v1/get"
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
@@ -48,6 +56,8 @@ DEFAULT_CONFIG = {
     "baud": 115200,
     "proxy": "",
     "deepseek_key": "",
+    "provider": "DeepSeek 官方",
+    "api_base": "https://api.deepseek.com",
     "city": "",
     "model": "DeepSeek",
     "italic_model": False,
@@ -87,6 +97,14 @@ def load_config():
         cfg["baud"] = 115200
     cfg["proxy"] = str(cfg.get("proxy") or "").strip()
     cfg["deepseek_key"] = str(cfg.get("deepseek_key") or "").strip()
+    cfg["provider"] = str(cfg.get("provider") or "DeepSeek 官方").strip()
+    cfg["api_base"] = str(cfg.get("api_base") or "").strip().rstrip("/")
+    if not cfg["api_base"]:
+        cfg["api_base"] = "https://api.deepseek.com"
+        for pv in PROVIDERS:
+            if pv["name"] == cfg["provider"]:
+                cfg["api_base"] = pv["url"]
+                break
     cfg["city"] = str(cfg.get("city") or "").strip()
     cfg["model"] = str(cfg.get("model") or "DeepSeek").strip() or "DeepSeek"
     # 斜体开关：italic_model / italic_weather 独立；兼容旧版单一 "italic" 键
@@ -148,22 +166,49 @@ def http_get_json(url, headers=None, retries=2):
     raise last
 
 
+def _provider_kind(base):
+    b = (base or "").rstrip("/").lower()
+    for pv in PROVIDERS:
+        if pv["url"].rstrip("/").lower() == b:
+            return pv["kind"]
+    return "deepseek"      # 自定义网址默认按 DeepSeek 兼容格式（/user/balance）
+
+
 def fetch_deepseek():
     key = CONFIG.get("deepseek_key") or ""
     if not key:
         return {"amount": None, "unit": None}
+    base = (CONFIG.get("api_base") or "https://api.deepseek.com").rstrip("/")
+    kind = _provider_kind(base)
+    hdr = {"Authorization": "Bearer " + key, "Accept": "application/json"}
     try:
-        data = http_get_json(
-            DEEPSEEK_BALANCE_URL,
-            {"Authorization": "Bearer " + key, "Accept": "application/json"},
-        )
+        if kind == "moonshot":
+            data = http_get_json(base + "/v1/users/me/balance", hdr)
+            d = data.get("data") or {}
+            bal = d.get("available_balance")
+            if bal is None:
+                raise ValueError("no data.available_balance")
+            unit = "USD" if "moonshot.ai" in base.lower() else "CNY"
+            return {"amount": str(round(float(bal), 2)), "unit": unit}
+        if kind == "siliconflow":
+            data = http_get_json(base + "/v1/user/info", hdr)
+            d = data.get("data") or {}
+            bal = d.get("totalBalance")
+            if bal is None:
+                raise ValueError("no data.totalBalance")
+            return {"amount": str(round(float(bal), 2)), "unit": "CNY"}
+        if kind == "openrouter":
+            data = http_get_json(base + "/v1/credits", hdr)
+            d = data.get("data") or {}
+            remaining = float(d.get("total_credits", 0)) - float(d.get("total_usage", 0))
+            return {"amount": str(round(remaining, 2)), "unit": "USD"}
+        # deepseek 官方 / 自定义（DeepSeek 兼容 /user/balance）
+        data = http_get_json(base + "/user/balance", hdr)
         first = data["balance_infos"][0]
         return {"amount": str(first["total_balance"]), "unit": first.get("currency")}
     except Exception as exc:
         print("[refresh] deepseek failed: %s" % exc, flush=True)
         return {"amount": None, "unit": None}
-
-
 def geocode_search(query, count=10):
     """城市搜索：返回候选列表 [{name, admin1, country, lat, lon}, ...]（中英文均可）。"""
     url = ("%s?name=%s&count=%d&language=zh&format=json"

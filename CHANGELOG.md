@@ -3,6 +3,11 @@
 ## 未发布（main）
 
 ### 新增
+- 上位机界面双列布局重构（920×680）：左列 模型与账号 / 串口连接 / 显示与系统，右列 8266 自联网设置 / 运行日志
+- 「模型与账号」新增「供应商」下拉（DeepSeek 官方 / Moonshot(Kimi) / SiliconFlow 国际 / OpenRouter / 自定义）
+  选供应商自动填入「订阅网址」（仍可手动编辑；自定义网址按 DeepSeek 兼容 /user/balance 解析）
+- server.py 按供应商解析余额：deepseek(/user/balance) / moonshot(/v1/users/me/balance) /
+  siliconflow(/v1/user/info) / openrouter(/v1/credits)；新增 provider / api_base 配置
 - 上位机 GUI 新增「8266 自联网设置」卡片：5 个按优先级的 WiFi（SSID+密码，可显示密码）、
   开机等待上位机时间（0-60 秒，0=不等直接连 WiFi）、刷新频率（60-43200 秒，默认 180=3 分钟）；
   随快照 JSON 经串口下发，8266 存入 EEPROM（断电不丢）
