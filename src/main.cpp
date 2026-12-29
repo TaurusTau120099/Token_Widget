@@ -1136,6 +1136,16 @@ void renderDeepSeekArea() {
   tft.fillRect(0, 152, 240, 3, TFT_DARKGREY);   // 分割线 2（覆盖文字）
 }
 
+// 温度着色（取整后与显示一致）：>35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / ≤4 蓝（原色）
+uint16_t tempColor(float t) {
+  int v = (int)lroundf(t);
+  if (v > 35) return TFT_RED;
+  if (v >= 25) return TFT_YELLOW;
+  if (v >= 15) return TFT_GREEN;
+  if (v >= 5) return TFT_WHITE;
+  return TFT_CYAN;
+}
+
 void renderWeatherArea() {
   tft.fillRect(0, 155, 240, 85, TFT_BLACK);   // 155 起：覆盖斜体标签顶部行
   if (weatherValid) {
@@ -1143,20 +1153,23 @@ void renderWeatherArea() {
     tft.setTextDatum(TC_DATUM);
     for (int i = 0; i < 3; i++) {
       int cx = i * 80 + 40;   // 列中心
+      tft.setTextDatum(TC_DATUM);
       tft.setTextColor(TFT_WHITE, TFT_BLACK);
       tft.drawString(wd[i].cond, cx, 187, 4);
-      char tmp[16];
-      snprintf(tmp, sizeof(tmp), "%.0f/%.0f", wd[i].tmax, wd[i].tmin);
-      // 温度按当日最高温（取整，与显示一致）着色：
-      // >35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / ≤4 蓝（原色）
-      int hi = (int)lroundf(wd[i].tmax);
-      uint16_t tc = TFT_CYAN;
-      if (hi > 35) tc = TFT_RED;
-      else if (hi >= 25) tc = TFT_YELLOW;
-      else if (hi >= 15) tc = TFT_GREEN;
-      else if (hi >= 5) tc = TFT_WHITE;
-      tft.setTextColor(tc, TFT_BLACK);
-      tft.drawString(tmp, cx, 213, 4);
+      // 温度 "最高|最低"：两个数字各自按自身温度着色，中间 2px 白色竖条分隔（比 '/' 窄，-10|-19 也不超 80px）
+      char hs[8], ls[8];
+      snprintf(hs, sizeof(hs), "%.0f", wd[i].tmax);
+      snprintf(ls, sizeof(ls), "%.0f", wd[i].tmin);
+      tft.setTextDatum(TL_DATUM);
+      int wh = tft.textWidth(hs, 4);
+      int wl = tft.textWidth(ls, 4);
+      const int gap = 2, barW = 2;
+      int x0 = cx - (wh + gap + barW + gap + wl) / 2;
+      tft.setTextColor(tempColor(wd[i].tmax), TFT_BLACK);
+      tft.drawString(hs, x0, 213, 4);
+      tft.fillRect(x0 + wh + gap, 216, barW, 17, TFT_WHITE);
+      tft.setTextColor(tempColor(wd[i].tmin), TFT_BLACK);
+      tft.drawString(ls, x0 + wh + gap + barW + gap, 213, 4);
     }
   } else {
     tft.setTextFont(2);
