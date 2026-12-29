@@ -438,7 +438,13 @@ class App:
             disp = " · ".join(p for p in parts if p)
             if disp in self.city_map:
                 continue
-            self.city_map[disp] = {"name": r.get("name", q), "id": r.get("id")}
+            self.city_map[disp] = {
+                "name": r.get("name", q),
+                "id": r.get("id"),
+                "lat": r.get("lat"),
+                "lon": r.get("lon"),
+                "en": r.get("en") or "",
+            }
             vals.append(disp)
         if not vals:
             log("[gui] 没找到城市: %s" % q)
@@ -456,12 +462,19 @@ class App:
             if isinstance(sel, dict):
                 name = sel.get("name") or disp
                 cid = sel.get("id")
+                cid_s = None
+                if cid is not None:
+                    cid_s = str(cid)
+                elif sel.get("lat") is not None and sel.get("lon") is not None:
+                    # OSM 候选（无 id）：把坐标和英文名编码进 city_id，get_location 直接用
+                    cid_s = "osm:%.5f,%.5f|%s" % (float(sel["lat"]), float(sel["lon"]),
+                                                  sel.get("en") or name)
             else:
                 name = sel
-                cid = None
+                cid_s = None
             self.var_city.set(name)
-            self.city_pick = (name, cid)
-            log("[gui] 已选城市: %s (id=%s)" % (disp, cid))
+            self.city_pick = (name, cid_s)
+            log("[gui] 已选城市: %s (id=%s)" % (disp, cid_s))
 
     def toggle_autostart(self):
         want = self.var_autostart.get()

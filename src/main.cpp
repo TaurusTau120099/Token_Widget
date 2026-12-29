@@ -79,6 +79,52 @@ struct WifiStore {
 WifiStore wifiStore;
 bool wifiStoreValid = false;
 
+// ---- 开机进度：分段进度条（5 段按已完成里程碑点亮；当前段扫描表示进行中）----
+// 里程碑：1=WiFi 已连  2=NTP 已校时  3=余额已取  4=天气已取  5=全部完成→主界面
+#define BOOT_SEGS 5
+const int BOOT_BAR_X = 40, BOOT_BAR_Y = 138, BOOT_BAR_W = 160, BOOT_BAR_H = 14;
+const int BOOT_SEG_W = 28, BOOT_SEG_H = 10, BOOT_SEG_GAP = 4;
+const int BOOT_SEG_X0 = BOOT_BAR_X + 2;   // 42
+const int BOOT_SEG_Y  = BOOT_BAR_Y + 2;   // 140
+int bootSegDone = 0;
+int bootSegAnim = 0;
+unsigned long lastBootAnimMs = 0;
+
+void drawBootSegments() {
+  for (int i = 0; i < BOOT_SEGS; i++) {
+    int x = BOOT_SEG_X0 + i * (BOOT_SEG_W + BOOT_SEG_GAP);
+    tft.fillRect(x, BOOT_SEG_Y, BOOT_SEG_W, BOOT_SEG_H, TFT_BLACK);
+    if (i < bootSegDone) {
+      tft.fillRect(x, BOOT_SEG_Y, BOOT_SEG_W, BOOT_SEG_H, TFT_GREEN);
+    } else if (i == bootSegDone && bootSegAnim > 0) {
+      tft.fillRect(x, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+    }
+  }
+}
+
+// 标记已完成里程碑数（0..5），只增不减
+void bootProgress(int done) {
+  if (bootDone) return;
+  if (done > BOOT_SEGS) done = BOOT_SEGS;
+  if (done <= bootSegDone) return;
+  bootSegDone = done;
+  bootSegAnim = 0;
+  drawBootSegments();
+}
+
+// 当前段内扫描动画（由 readSerial() 节流驱动，阻塞等待期间也能动）
+void bootTick() {
+  if (bootDone || bootSegDone >= BOOT_SEGS) return;
+  unsigned long now = millis();
+  if (now - lastBootAnimMs < 40) return;
+  lastBootAnimMs = now;
+  bootSegAnim += 2;
+  if (bootSegAnim > BOOT_SEG_W) bootSegAnim = 0;
+  int x = BOOT_SEG_X0 + bootSegDone * (BOOT_SEG_W + BOOT_SEG_GAP);
+  tft.fillRect(x, BOOT_SEG_Y, BOOT_SEG_W, BOOT_SEG_H, TFT_BLACK);
+  if (bootSegAnim > 0) tft.fillRect(x, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+}
+
 void setBootStatus(const char* s) {
   strncpy(bootStatus, s, sizeof(bootStatus) - 1);
   bootStatus[sizeof(bootStatus) - 1] = 0;
@@ -87,36 +133,25 @@ void setBootStatus(const char* s) {
     tft.setTextDatum(MC_DATUM);
     tft.setTextFont(2);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.drawString(bootStatus, 120, 180, 2);
+    tft.drawString(bootStatus, 120, 180, 2);   // 加粗：偏移 1px 双画
+    tft.drawString(bootStatus, 121, 180, 2);
   }
 }
 
 void drawBootScreen() {
   tft.fillScreen(TFT_BLACK);
   tft.setTextDatum(MC_DATUM);
-  tft.setTextFont(4);
   tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.drawString("Token Share", 120, 70, 4);
-  tft.setTextFont(2);
+  tft.setFreeFont(&FreeSansBold18pt7b);   // 标题放大加粗
+  tft.drawString("Token Share", 120, 56);
+  tft.setFreeFont(&FreeSansBold12pt7b);
   tft.setTextColor(TFT_CYAN, TFT_BLACK);
-  tft.drawString("Desktop Widget", 120, 98, 2);
-  tft.drawRect(40, 138, 160, 14, TFT_WHITE);
+  tft.drawString("Desktop Widget", 120, 92);
+  tft.drawRect(BOOT_BAR_X, BOOT_BAR_Y, BOOT_BAR_W, BOOT_BAR_H, TFT_WHITE);
+  bootSegDone = 0;
+  bootSegAnim = 0;
+  drawBootSegments();
   setBootStatus(bootStatus);
-}
-
-void animateBoot() {
-  static unsigned long lastT = 0;
-  static int bx = 0;
-  unsigned long now = millis();
-  if (now - lastT < 24) return;
-  lastT = now;
-  bx += 2;
-  if (bx > 156) {
-    bx = 0;
-    tft.fillRect(42, 140, 156, 10, TFT_BLACK);
-  } else {
-    tft.fillRect(42, 140, bx, 10, TFT_GREEN);
-  }
 }
 
 void loadWifiStore() {
@@ -217,6 +252,7 @@ bool tryWiFi(const char* ssid, const char* pass) {
   Serial.println();
   if (WiFi.status() == WL_CONNECTED) {
     Serial.printf("Connected -> %s\n", WiFi.localIP().toString().c_str());
+    bootProgress(1);
     return true;
   }
   WiFi.disconnect();
@@ -263,6 +299,7 @@ void syncTimeNTP() {
         struct tm* tm = localtime(&t);
         lastSyncDay = tm->tm_yday;
         Serial.println("[ntp] synced");
+        bootProgress(2);
       }
       return;
     }
@@ -414,6 +451,7 @@ bool fetchDeepSeekSelf() {
   dsValid = true;
   dsChanged = true;
   ensureDayBase();
+  bootProgress(3);
   Serial.printf("[self] DeepSeek %.2f %s\n", dsValue, dsUnit.c_str());
   return true;
 }
@@ -580,6 +618,7 @@ bool fetchWeatherSelf() {
     weatherChanged = true;
   }
   weatherValid = true;
+  bootProgress(4);
   Serial.printf("[self] weather %s %s %s %.0f/%.0f\n", weatherLoc.c_str(), wd[1].date,
                 wd[1].cond, wd[1].tmax, wd[1].tmin);
   return true;
@@ -733,6 +772,7 @@ void readSerial() {
       if (serialLine.length() > 4096) serialLine = "";
     }
   }
+  bootTick();   // 开机进度条动画（阻塞等待的 readSerial 调用也能驱动）
 }
 
 // ---------------- rendering ----------------
@@ -908,14 +948,14 @@ void renderClock() {
     x += cw;
   }
 
-  // 日期：跨天变化才重画（左对齐，只清日期区，保留右栏状态图标）
+  // 日期：跨天变化才重画（与时间同中心：时间 x=4..196 → 中心 100；只清日期区，保留右栏图标）
   if (strcmp(d, lastDateStr) != 0) {
     strcpy(lastDateStr, d);
     tft.fillRect(0, 44, 190, 28, TFT_BLACK);
-    tft.setTextDatum(ML_DATUM);
+    tft.setTextDatum(MC_DATUM);
     tft.setTextFont(4);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    tft.drawString(d, 4, 58, 4);                  // 日期星期上移 6px，靠近时间
+    tft.drawString(d, 100, 58, 4);                // 日期星期上移 6px，靠近时间
     tft.fillRect(0, 72, 240, 3, TFT_DARKGREY);   // 分割线 1（覆盖文字）
   }
 
@@ -925,13 +965,13 @@ void renderClock() {
 // ---------------- 右栏状态区：电池（A0 留接口）+ COM / WiFi 图标 ----------------
 // 时间/日期左对齐后，右侧竖排：上=电池百分比，中=COM 图标，下=WiFi 图标（二者可共存）
 // ESP8266 有一个 10-bit ADC（NodeMCU 的 A0 引脚，板载分压量程 0~3.2V）。
-// 接电池分压后把 BAT_ENABLED 改 1，并按实际分压比调整 BAT_DIVIDER。
-#define BAT_ENABLED 0
+// 当前未接电池：ADC 采不到数据 → 显示 0%（红）。接电池分压后按实际分压比调整 BAT_DIVIDER。
+#define BAT_ENABLED 1
 #define BAT_ADC_MV_MAX 3200    // A0 引脚满量程电压（mV）
 #define BAT_DIVIDER 2.0f       // 电池电压 / A0 引脚电压（外部分压比）
 #define BAT_V_MIN 3.0f         // 0% 对应电压
 #define BAT_V_MAX 4.2f         // 100% 对应电压
-#define BAT_PRESENT_V 1.5f     // 低于此电压视为未接电池（不显示）
+#define BAT_PRESENT_V 1.5f     // 低于此电压视为未接电池 → 报 0%
 bool statComDrawn = false;
 bool statWifiDrawn = false;
 int statBatPct = -2;           // -2 = 尚未绘制
@@ -939,7 +979,7 @@ int statBatPct = -2;           // -2 = 尚未绘制
 int readBatteryPct() {
   int raw = analogRead(A0);
   float vbat = raw * (BAT_ADC_MV_MAX / 1023.0f) / 1000.0f * BAT_DIVIDER;
-  if (vbat < BAT_PRESENT_V) return -1;
+  if (vbat < BAT_PRESENT_V) return 0;   // 未接电池/采不到数据 → 0%
   int pct = (int)((vbat - BAT_V_MIN) / (BAT_V_MAX - BAT_V_MIN) * 100.0f + 0.5f);
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
@@ -951,26 +991,34 @@ void drawBatteryPct(int pct) {
   if (pct < 0) return;
   char b[12];
   snprintf(b, sizeof(b), "%d%%", pct);
+  uint16_t col = TFT_GREEN;
+  if (pct <= 10) col = TFT_RED;          // 0-10 红
+  else if (pct <= 40) col = TFT_ORANGE;  // 11-40 橙
   tft.setTextDatum(TR_DATUM);
   tft.setTextFont(2);
-  tft.setTextColor(pct <= 15 ? TFT_RED : TFT_WHITE, TFT_BLACK);
+  tft.setTextColor(col, TFT_BLACK);
   tft.drawString(b, 238, 2, 2);
 }
 
+// COM：USB 三叉图标（顶部箭头 + 左圆端 + 右方端）
 void drawComIcon(bool on) {
   uint16_t col = on ? TFT_GREEN : TFT_DARKGREY;
-  tft.fillRect(203, 22, 30, 20, TFT_BLACK);
-  tft.drawRoundRect(208, 26, 20, 12, 2, col);   // 小接头
-  for (int i = 0; i < 3; i++) {                 // 两排触点
-    tft.fillRect(211 + i * 5, 29, 2, 2, col);
-    tft.fillRect(209 + i * 5, 33, 2, 2, col);
-  }
+  int cx = 218;
+  tft.fillRect(204, 21, 28, 21, TFT_BLACK);
+  tft.fillTriangle(cx, 24, cx - 3, 29, cx + 3, 29, col);   // 箭头
+  tft.fillRect(cx - 1, 29, 2, 12, col);                    // 主干
+  tft.fillRect(cx - 8, 32, 8, 2, col);                     // 左支
+  tft.fillRect(cx - 9, 28, 2, 6, col);
+  tft.fillCircle(cx - 9, 27, 2, col);                      // 圆端
+  tft.fillRect(cx, 36, 8, 2, col);                         // 右支
+  tft.fillRect(cx + 7, 31, 2, 7, col);
+  tft.fillRect(cx + 6, 29, 4, 4, col);                     // 方端
 }
 
 void drawWifiIcon(bool on) {
   uint16_t col = on ? TFT_GREEN : TFT_DARKGREY;
-  tft.fillRect(203, 53, 30, 19, TFT_BLACK);
-  int cx = 218, cy = 67;
+  tft.fillRect(204, 48, 28, 17, TFT_BLACK);     // 抬高到日期行：y 48..64
+  int cx = 218, cy = 61;                        // 圆点底 = 63，与日期文字墨迹底（字号4 baseline 19）对齐
   for (int k = 1; k <= 2; k++) {
     int r = k * 5;                              // 两条弧：r=5 / 10
     for (int d = -50; d <= 50; d += 2) {        // 以正上方为 0°，±50° 扇形
@@ -1104,6 +1152,7 @@ void loop() {
         connectWiFi();
       }
     } else {
+      bootProgress(1);
       if (!timeSynced) syncTimeNTP();
       // 自行联网模式下每天 0 点 NTP 重对齐
       time_t tt = time(nullptr);
@@ -1126,6 +1175,8 @@ void loop() {
   // 开机进度动画阶段：首帧数据到达才切到主界面
   if (!bootDone) {
     if (dsChanged || weatherChanged || dsValid || weatherValid) {
+      bootProgress(BOOT_SEGS);
+      delay(250);                 // 让满格进度条停留一下再切主界面
       bootDone = true;
       dsChanged = false;
       weatherChanged = false;
@@ -1134,7 +1185,7 @@ void loop() {
       lastDateStr[0] = 0;
       renderAll();
     } else {
-      animateBoot();
+      bootTick();
       delay(10);
       return;
     }

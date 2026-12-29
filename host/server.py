@@ -49,6 +49,8 @@ PROVIDERS = [
 ]
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 GEOCODING_GET_URL = "https://geocoding-api.open-meteo.com/v1/get"
+NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+NOMINATIM_UA = "DesktopTokenShare/0.1 (personal desktop widget)"   # OSM 要求自定义 UA
 WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 
 DEFAULT_CONFIG = {
@@ -226,8 +228,44 @@ def fetch_deepseek():
     except Exception as exc:
         print("[refresh] deepseek failed: %s" % exc, flush=True)
         return {"amount": None, "unit": None}
+def _geocode_nominatim(query, count=10):
+    """Open-Meteo 地理编码查不到的中文小城市 → 回退 OSM Nominatim。
+    返回与 geocode_search 相同结构；id 为 None，附带英文名 en（用于屏幕显示）。"""
+    qs = urllib.parse.urlencode({
+        "q": query, "format": "jsonv2", "limit": str(max(1, min(int(count), 20))),
+        "accept-language": "zh", "addressdetails": "1", "namedetails": "1",
+        "featuretype": "city",
+    })
+    data = http_get_json("%s?%s" % (NOMINATIM_URL, qs),
+                         headers={"User-Agent": NOMINATIM_UA}, retries=1)
+    out = []
+    for r in (data if isinstance(data, list) else []):
+        try:
+            lat, lon = float(r["lat"]), float(r["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        nd = r.get("namedetails") or {}
+        addr = r.get("address") or {}
+        # 英文名优先短名（Fushun 而不是 Fushun City）：8266 脱机自取要用它做 Open-Meteo 搜索，
+        # 带 City 后缀的 "Fushun City" 在 Open-Meteo 地理编码里查不到
+        en = (nd.get("short_name:en") or nd.get("name:en") or r.get("name") or "").strip()
+        if en.endswith(" City"):
+            en = en[:-5].strip()
+        out.append({
+            "id": None,
+            "name": r.get("name") or "",
+            "admin1": addr.get("state") or addr.get("province") or "",
+            "country": addr.get("country") or "",
+            "lat": lat,
+            "lon": lon,
+            "en": en,
+        })
+    return out
+
+
 def geocode_search(query, count=10):
-    """城市搜索：返回候选列表 [{name, admin1, country, lat, lon}, ...]（中英文均可）。"""
+    """城市搜索：返回候选列表 [{name, admin1, country, lat, lon}, ...]（中英文均可）。
+    Open-Meteo 优先；查不到（如 抚顺 这类未被中文索引的小城市）→ 回退 OSM Nominatim。"""
     url = ("%s?name=%s&count=%d&language=zh&format=json"
            % (GEOCODING_URL, urllib.parse.quote(query), count))
     data = http_get_json(url)
@@ -241,6 +279,11 @@ def geocode_search(query, count=10):
             "lat": r.get("latitude"),
             "lon": r.get("longitude"),
         })
+    if not out:
+        try:
+            out = _geocode_nominatim(query, count)
+        except Exception as exc:
+            print("[geocode] nominatim fallback failed: %s" % exc, flush=True)
     return out
 
 
@@ -253,6 +296,14 @@ def to_ascii(s):
 def get_location():
     city = CONFIG.get("city") or ""
     city_id = CONFIG.get("city_id") or ""
+    if city_id.startswith("osm:"):
+        # OSM 候选：city_id 形如 osm:<lat>,<lon>|<英文名>，直接可用（不再查网络）
+        try:
+            coords, _, en = city_id[4:].partition("|")
+            lat_s, _, lon_s = coords.partition(",")
+            return float(lat_s), float(lon_s), to_ascii(en.strip() or city)
+        except Exception as exc:
+            print("[weather] osm city_id parse failed: %s (fallback name)" % exc, flush=True)
     if city_id:
         try:
             r = http_get_json("%s?id=%s&language=zh" % (GEOCODING_GET_URL, urllib.parse.quote(city_id)))
