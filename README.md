@@ -68,7 +68,7 @@ python host/gui.py                   # 或双击 start_host.bat
 「串口连接」卡片里可勾选「用 WiFi 推送（不走串口）」（ESP IP 留空自动 UDP 发现），
 以及「下载程序到 8266（首次/升级）」按钮（内部调 `pio run -t upload`，板子需用 USB 连着）。
 
-`host/config.json` 字段：`serial_port`、`baud`、`proxy`、`deepseek_key`、
+`host/config.json` 字段：`serial_port`、`baud`、`deepseek_key`、
 `provider`（供应商名）、`api_base`（订阅网址/API base）、`city`/`city_id`（城市，id 为地理编码精确 id）、
 `model`（屏幕上显示的名称）、`italic_model`、`italic_weather`、
 `flip_vertical`（上下反转，分光棱镜用：整屏上下镜像）、

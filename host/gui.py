@@ -330,32 +330,32 @@ class App:
         self.var_baud = tk.StringVar(value=str(cfg.get("baud", 115200)))
         ttk.Entry(prow, textvariable=self.var_baud, width=9).pack(side="left")
 
-        tk.Label(inner, text="代理", bg=CARD, fg=TEXT, font=(FONT, 10)
+        tk.Label(inner, text="推送方式", bg=CARD, fg=TEXT, font=(FONT, 10)
                  ).grid(row=1, column=0, sticky="w", pady=2)
-        xrow = tk.Frame(inner, bg=CARD)
-        xrow.grid(row=1, column=1, sticky="ew", pady=2, padx=(12, 0))
-        xrow.columnconfigure(0, weight=1)
-        self.var_proxy = tk.StringVar(value=cfg.get("proxy", ""))
-        ttk.Entry(xrow, textvariable=self.var_proxy).grid(row=0, column=0, sticky="ew")
-        tk.Label(xrow, text="留空=直连", bg=CARD, fg=MUTED, font=(FONT, 9)
-                 ).grid(row=0, column=1, padx=(6, 0))
+        mrow = tk.Frame(inner, bg=CARD)
+        mrow.grid(row=1, column=1, sticky="ew", pady=2, padx=(12, 0))
+        self.var_wifi_ctl = tk.BooleanVar(value=bool(cfg.get("wifi_control", False)))
+        self.btn_mode_com = tk.Button(mrow, text="COM 串口", font=(FONT, 11, "bold"),
+                                      relief="flat", bd=0, padx=20, pady=6, cursor="hand2",
+                                      command=lambda: self._set_mode(False))
+        self.btn_mode_com.pack(side="left")
+        self.btn_mode_wifi = tk.Button(mrow, text="WiFi", font=(FONT, 11, "bold"),
+                                       relief="flat", bd=0, padx=20, pady=6, cursor="hand2",
+                                       command=lambda: self._set_mode(True))
+        self.btn_mode_wifi.pack(side="left", padx=(4, 0))
+        self.var_wifi_ctl.trace_add("write", lambda *a: self._refresh_mode_switch())
+        self._refresh_mode_switch()
 
-        tk.Label(inner, text="WiFi 控制", bg=CARD, fg=TEXT, font=(FONT, 10)
+        tk.Label(inner, text="ESP IP", bg=CARD, fg=TEXT, font=(FONT, 10)
                  ).grid(row=2, column=0, sticky="w", pady=2)
         wrow = tk.Frame(inner, bg=CARD)
         wrow.grid(row=2, column=1, sticky="ew", pady=2, padx=(12, 0))
-        self.var_wifi_ctl = tk.BooleanVar(value=bool(cfg.get("wifi_control", False)))
-        ttk.Checkbutton(wrow, text="用 WiFi 推送（不走串口）", variable=self.var_wifi_ctl,
-                        style="Card.TCheckbutton").grid(row=0, column=0, columnspan=4, sticky="w")
-        tk.Label(wrow, text="ESP IP", bg=CARD, fg=TEXT, font=(FONT, 10)
-                 ).grid(row=1, column=0, sticky="w", pady=(3, 0))
         self.var_esp_ip = tk.StringVar(value=cfg.get("esp_ip", ""))
-        ttk.Entry(wrow, textvariable=self.var_esp_ip, width=12
-                  ).grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(3, 0))
+        ttk.Entry(wrow, textvariable=self.var_esp_ip, width=14).pack(side="left")
         ttk.Button(wrow, text="搜索", style="Small.TButton",
-                   command=self.search_esp).grid(row=1, column=2, padx=(6, 0), pady=(3, 0))
-        tk.Label(wrow, text="留空自动发现", bg=CARD, fg=MUTED, font=(FONT, 9)
-                 ).grid(row=1, column=3, padx=(6, 0), pady=(3, 0))
+                   command=self.search_esp).pack(side="left", padx=(6, 0))
+        tk.Label(wrow, text="WiFi 模式用 · 留空自动发现", bg=CARD, fg=MUTED,
+                 font=(FONT, 9)).pack(side="left", padx=(6, 0))
 
         tk.Label(inner, text="固件烧录", bg=CARD, fg=TEXT, font=(FONT, 10)
                  ).grid(row=3, column=0, sticky="w", pady=2)
@@ -464,7 +464,7 @@ class App:
         self._auto_job = None
         self._save_debounce_ms = 10000
         for v in (self.var_model, self.var_provider, self.var_api_base, self.var_key,
-                  self.var_city, self.var_port, self.var_baud, self.var_proxy,
+                  self.var_city, self.var_port, self.var_baud,
                   self.var_wifi_ctl, self.var_esp_ip, self.var_italic_model,
                   self.var_italic_weather, self.var_flip, self.var_bootwait, self.var_refresh):
             v.trace_add("write", self._on_cfg_changed)
@@ -522,6 +522,25 @@ class App:
         show = "" if self.var_show_wifi.get() else "*"
         for e in self.wifi_pass_entries:
             e.configure(show=show)
+
+    def _set_mode(self, wifi):
+        """推送方式开关：切换并立即应用。"""
+        if bool(self.var_wifi_ctl.get()) == bool(wifi):
+            return
+        self.var_wifi_ctl.set(bool(wifi))
+        self._apply_now()
+
+    def _refresh_mode_switch(self):
+        """推送方式大开关：COM 串口 / WiFi，当前选中项高亮。"""
+        try:
+            wifi = bool(self.var_wifi_ctl.get())
+            for btn, active in ((self.btn_mode_com, not wifi), (self.btn_mode_wifi, wifi)):
+                btn.configure(bg=(ACCENT if active else "#e5e7eb"),
+                              fg=("white" if active else TEXT),
+                              activebackground=(ACCENT_D if active else "#e5e7eb"),
+                              activeforeground=("white" if active else TEXT))
+        except Exception:
+            pass
 
     def clear_log(self):
         self.txt.configure(state="normal")
@@ -790,7 +809,6 @@ class App:
         cfg = {
             "serial_port": self.var_port.get().strip() or "COM10",
             "baud": baud,
-            "proxy": self.var_proxy.get().strip(),
             "deepseek_key": self.var_key.get().strip(),
             "provider": self.var_provider.get().strip() or "DeepSeek 官方",
             "api_base": self.var_api_base.get().strip().rstrip("/"),
@@ -817,7 +835,6 @@ class App:
             return
 
         bridge.CONFIG.update(cfg)
-        bridge.OPENER = bridge.make_opener(cfg["proxy"])
         bridge.CACHE["deepseek"] = (0.0, {"amount": None, "unit": None})
         bridge.CACHE["weather"] = (0.0, {"location": None, "days": []})
         WORKER["reopen"] = True
@@ -851,8 +868,6 @@ def main():
         messagebox.showerror(
             "错误", "找不到或无法读取 host/config.json\n请把 config.example.json 复制为 config.json 并填写")
         return
-    bridge.OPENER = bridge.make_opener(bridge.CONFIG["proxy"])
-
     root = tk.Tk()
     app = App(root)
 

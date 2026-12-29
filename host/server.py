@@ -11,8 +11,8 @@ Fetch schedule (to reduce network overhead):
     once-a-day midnight clock alignment).
 
 Weather uses Open-Meteo (free, no key). Location comes from the "city" config
-if set (geocoded), otherwise from IP geolocation (direct connection so the VPN
-proxy does not skew it).
+if set (geocoded), otherwise from IP geolocation (direct connection, ignoring
+system proxy settings).
 
 Python 3 stdlib + pyserial. Run directly:  python server.py
 """
@@ -56,7 +56,6 @@ WEATHER_URL = "https://api.open-meteo.com/v1/forecast"
 DEFAULT_CONFIG = {
     "serial_port": "COM10",
     "baud": 115200,
-    "proxy": "",
     "deepseek_key": "",
     "provider": "DeepSeek 官方",
     "api_base": "https://api.deepseek.com",
@@ -73,7 +72,6 @@ DEFAULT_CONFIG = {
 }
 
 CONFIG = dict(DEFAULT_CONFIG)
-OPENER = None
 
 # caches: key -> (last_fetch_ts, data)
 CACHE = {"deepseek": (0.0, {"amount": None, "unit": None}),
@@ -100,7 +98,6 @@ def load_config():
         cfg["baud"] = int(cfg.get("baud") or 115200)
     except (TypeError, ValueError):
         cfg["baud"] = 115200
-    cfg["proxy"] = str(cfg.get("proxy") or "").strip()
     cfg["deepseek_key"] = str(cfg.get("deepseek_key") or "").strip()
     cfg["provider"] = str(cfg.get("provider") or "DeepSeek 官方").strip()
     cfg["api_base"] = str(cfg.get("api_base") or "").strip().rstrip("/")
@@ -153,18 +150,11 @@ def load_config():
     return cfg
 
 
-def make_opener(proxy):
-    if proxy:
-        handler = urllib.request.ProxyHandler({"http": proxy, "https": proxy})
-        return urllib.request.build_opener(handler)
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
-
-
-DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+DIRECT_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))   # 直连，不走系统代理
 
 
 def http_get_json(url, headers=None, retries=2, opener=None):
-    op = opener or OPENER
+    op = opener or DIRECT_OPENER
     last = None
     for attempt in range(retries):
         try:
@@ -529,13 +519,12 @@ def push_wifi(payload, ip, port=ESP_WIFI_PORT, timeout=5):
 
 
 def main():
-    global CONFIG, OPENER
+    global CONFIG
     if serial is None:
         print("[fatal] pyserial not installed. Run:  pip install pyserial")
         raise SystemExit(1)
 
     CONFIG = load_config()
-    OPENER = make_opener(CONFIG["proxy"])
 
     ser = None
     last_disc = 0.0

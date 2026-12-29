@@ -3,7 +3,6 @@
   "baud": 115200,
   "wifi_control": false,
   "esp_ip": "",
-  "proxy": "",
   "deepseek_key": "",
   "provider": "DeepSeek 官方",
   "api_base": "https://api.deepseek.com",
