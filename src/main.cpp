@@ -143,9 +143,9 @@ void setBootStatus(const char* s) {
 }
 
 // ---- 开机底部横幅：黑底白字 + 红蓝斜条纹只落在字上 ----
-// 条纹全部同角度（45°，左上→右下，按 q = x - y 划分条带）；宽度不等（4..10px）；
-// 密度按半高斯分布从左到右递增：左端（x 约 < 110）完全无条纹，越往右越密，右端几乎无白色；
-// 红 9 条 / 蓝 5 条（数量不等）。
+// 条纹全部同角度（45°，左上→右下，按 q = x - y 划分条带）；宽度不等（4..10px）；数量不等（红 10 / 蓝 6）
+// 分布：第一条出现在横幅约 36% 处；密度按半高斯（峰值在右端 x=214，σ=62）向右递增，
+// 稀疏段红蓝混合 → 右侧最密处为红底（红段 5..14px 连续铺满）+ 非常细的蓝线（1..2px，间距不等）
 // 用 16-bit sprite 做遮罩：先在 sprite 里画白色文字，再只对字形像素按条纹上色 → 黑底不受影响
 #define BOOT_BAND_Y 204
 #define BOOT_BAND_H 36
@@ -156,25 +156,53 @@ Stripe stripes[STRIPE_MAX];
 int nStripes = 0;
 
 void buildStripes() {
-  uint32_t rng = 0x1234ABCDUL;
-  float acc = 0.0f;
+  uint32_t rng = 0x9E3779B9UL;
   nStripes = 0;
-  for (int q = -14; q < 214 && nStripes < STRIPE_MAX; q++) {
-    float d = ((float)(q + 17) - 214.0f) / 55.0f;
-    float c = expf(-0.5f * d * d);          // 高斯密度：x=214 处为 1，向左迅速衰减（σ=55）
-    if (c < 0.03f) continue;                // 左端无条纹区
-    acc += c / 6.0f;                        // 期望条带间距 ≈ 平均宽度 / 局部密度
-    if (acc >= 1.0f) {
-      acc -= 1.0f;
-      rng = rng * 1664525UL + 1013904223UL;
-      uint32_t r1 = (rng >> 16) & 0x7FFF;
-      rng = rng * 1664525UL + 1013904223UL;
-      uint32_t r2 = (rng >> 16) & 0x7FFF;
-      stripes[nStripes].q0 = (int16_t)q;
-      stripes[nStripes].q1 = (int16_t)(q + 4 + (int)(r1 % 7));   // 宽 4..10 不等
-      stripes[nStripes].col = (r2 % 100) < 58 ? TFT_RED : 0x033F;  // 红多蓝少
-      nStripes++;
-    }
+  const float cDense = 0.55f;
+  int q = 82;   // 第一条出现在横幅约 36% 处
+
+  // 1) 稀疏 / 过渡段：红蓝混合条带（宽 4..10 不等），间距随高斯密度减小
+  while (q < 214 && nStripes < STRIPE_MAX) {
+    float d = ((float)(q + 17) - 214.0f) / 62.0f;
+    if (expf(-0.5f * d * d) >= cDense) break;
+    rng = rng * 1664525UL + 1013904223UL;
+    uint32_t r1 = (rng >> 16) & 0x7FFF;
+    rng = rng * 1664525UL + 1013904223UL;
+    uint32_t r2 = (rng >> 16) & 0x7FFF;
+    int w = 4 + (int)(r1 % 7);
+    int qe = q + w; if (qe > 214) qe = 214;
+    stripes[nStripes].q0 = (int16_t)q;
+    stripes[nStripes].q1 = (int16_t)qe;
+    stripes[nStripes].col = (r2 % 100) < 58 ? TFT_RED : 0x033F;   // 红多蓝少
+    nStripes++;
+    float d2 = ((float)(q + w + 17) - 214.0f) / 62.0f;
+    float cn = expf(-0.5f * d2 * d2);
+    if (cn < 0.02f) cn = 0.02f;
+    int gap = (int)(w * (1.0f - cn) / cn + 0.5f);
+    if (gap < 1) gap = 1;
+    q += w + gap;
+  }
+
+  // 2) 密集段（右侧）：红底（红段 5..14px 连续铺满）+ 很细的蓝线（1..2px，间距不等；
+  //    25% 概率不插蓝线 → 红块更宽，蓝线间距更不规则）
+  while (q < 214 && nStripes < STRIPE_MAX) {
+    rng = rng * 1664525UL + 1013904223UL;
+    int rw = 5 + (int)(((rng >> 16) & 0x7FFF) % 10);
+    int qe = q + rw; if (qe > 214) qe = 214;
+    stripes[nStripes].q0 = (int16_t)q; stripes[nStripes].q1 = (int16_t)qe;
+    stripes[nStripes].col = TFT_RED;
+    nStripes++;
+    q += rw;
+    if (q >= 214 || nStripes >= STRIPE_MAX) break;
+    rng = rng * 1664525UL + 1013904223UL;
+    if ((((rng >> 16) & 0x7FFF) % 4) == 0) continue;   // 25% 不插蓝线
+    rng = rng * 1664525UL + 1013904223UL;
+    int bw = 1 + (int)(((rng >> 16) & 0x7FFF) % 2);
+    int be = q + bw; if (be > 214) be = 214;
+    stripes[nStripes].q0 = (int16_t)q; stripes[nStripes].q1 = (int16_t)be;
+    stripes[nStripes].col = 0x033F;
+    nStripes++;
+    q += bw;
   }
 }
 
@@ -1162,14 +1190,17 @@ void renderDeepSeekArea() {
   tft.fillRect(0, 152, 240, 3, TFT_DARKGREY);   // 分割线 2（覆盖文字）
 }
 
-// 温度着色（取整后与显示一致）：>35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / ≤4 蓝（原色）
+// 温度着色（取整后与显示一致）：
+// >35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / -4..4 青蓝 / -14..-5 蓝 / < -15 深蓝
 uint16_t tempColor(float t) {
   int v = (int)lroundf(t);
   if (v > 35) return TFT_RED;
   if (v >= 25) return TFT_YELLOW;
   if (v >= 15) return TFT_GREEN;
   if (v >= 5) return TFT_WHITE;
-  return TFT_CYAN;
+  if (v >= -5) return TFT_CYAN;
+  if (v >= -15) return 0x03BF;   // 蓝（低于 -5）
+  return TFT_BLUE;               // 深蓝（低于 -15）
 }
 
 void renderWeatherArea() {
