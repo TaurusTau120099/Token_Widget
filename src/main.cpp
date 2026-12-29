@@ -1,6 +1,8 @@
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
 #include <WiFiClientSecure.h>
+#include <ESP8266WebServer.h>
+#include <WiFiUdp.h>
 #include <ArduinoJson.h>
 #include <TFT_eSPI.h>
 #include <EEPROM.h>
@@ -993,6 +995,52 @@ void applyHostJson(const String& json) {
   Serial.printf("[serial] ok weather=%s\n", weatherValid ? weatherLoc.c_str() : "none");
 }
 
+// ---------------- 上位机 WiFi 控制：HTTP 推送 + UDP 发现 ----------------
+// 上位机把和串口一样的快照 JSON POST 到 http://<esp-ip>:8080/push；
+// 上位机广播 UDP "TS_DISCOVER"（端口 9999）→ 板子回 "TS_HERE <ip>"，自动发现 IP。
+ESP8266WebServer httpServer(8080);
+WiFiUDP udpDisc;
+bool netSrvStarted = false;
+
+void webPushHandler() {
+  String body = httpServer.arg("plain");
+  if (body.length() == 0) {
+    httpServer.send(400, "text/plain", "empty");
+    return;
+  }
+  Serial.printf("[wifi] push %d bytes\n", (int)body.length());
+  applyHostJson(body);
+  httpServer.send(200, "text/plain", "ok");
+}
+
+// 由 readSerial()/loop 驱动：WiFi 连上后启动 HTTP 服务与 UDP 发现
+void netService() {
+  if (WiFi.status() != WL_CONNECTED) { netSrvStarted = false; return; }
+  if (!netSrvStarted) {
+    httpServer.on("/push", HTTP_POST, webPushHandler);
+    httpServer.onNotFound([]() { httpServer.send(404, "text/plain", "not found"); });
+    httpServer.begin();
+    udpDisc.begin(9999);
+    netSrvStarted = true;
+    Serial.printf("[wifi] control http://%s:8080/push\n", WiFi.localIP().toString().c_str());
+  }
+  httpServer.handleClient();
+  int n = udpDisc.parsePacket();
+  if (n > 0) {
+    char buf[32];
+    int len = udpDisc.read(buf, sizeof(buf) - 1);
+    if (len > 0) {
+      buf[len] = 0;
+      if (strncmp(buf, "TS_DISCOVER", 11) == 0) {
+        udpDisc.beginPacket(udpDisc.remoteIP(), udpDisc.remotePort());
+        udpDisc.print("TS_HERE ");
+        udpDisc.print(WiFi.localIP());
+        udpDisc.endPacket();
+      }
+    }
+  }
+}
+
 String serialLine = "";
 void readSerial() {
   while (Serial.available()) {
@@ -1007,7 +1055,8 @@ void readSerial() {
       if (serialLine.length() > 4096) serialLine = "";
     }
   }
-  uiTick();   // 开机阶段=进度动画；主界面阶段=时钟/滚动/状态栏（阻塞等待中也保持刷新）
+  netService();   // WiFi 控制：HTTP 推送 / UDP 发现（阻塞等待期间也响应）
+  uiTick();       // 开机阶段=进度动画；主界面阶段=时钟/滚动/状态栏（阻塞等待中也保持刷新）
 }
 
 // ---------------- rendering ----------------

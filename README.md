@@ -70,7 +70,8 @@ python host/gui.py                   # 或双击 start_host.bat
 `model`（屏幕上显示的名称）、`italic_model`、`italic_weather`、
 `flip_vertical`（上下反转，分光棱镜用：整屏上下镜像）、
 `wifi_list`（上位机下发的 8266 自联网 WiFi 列表，最多 5 个按优先级）、
-`boot_wait_sec`（开机等待上位机秒数 0-60）、`refresh_sec`（余额刷新频率秒 60-43200）。
+`boot_wait_sec`（开机等待上位机秒数 0-60）、`refresh_sec`（余额刷新频率秒 60-43200）、
+`wifi_control`（true=上位机经 WiFi 推送而非串口）、`esp_ip`（8266 的 IP，留空自动 UDP 发现）。
 
 ## 功能细节
 

@@ -1,6 +1,8 @@
 {
   "serial_port": "COM10",
   "baud": 115200,
+  "wifi_control": false,
+  "esp_ip": "",
   "proxy": "",
   "deepseek_key": "",
   "provider": "DeepSeek 官方",

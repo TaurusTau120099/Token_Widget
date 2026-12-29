@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.1.16
+
+### 新增
+- 上位机通过 WiFi 控制 8266（不用串口）：固件连上 WiFi 后起 HTTP 服务（`POST http://<esp-ip>:8080/push`，
+  body 即快照 JSON，走同一个 `applyHostJson`）和 UDP 发现（9999 端口，收到 `TS_DISCOVER` 回 `TS_HERE <ip>`）；
+  HTTP/UDP 在 `readSerial()` 里驱动，阻塞等待期间也响应
+- 上位机「串口连接」卡片新增：`WiFi 控制` 勾选「用 WiFi 推送（不走串口）」+ `ESP IP` 输入 + 「搜索」按钮
+  （UDP 广播自动发现）；config 新增 `wifi_control` / `esp_ip`（IP 留空自动发现）；server.py 命令行版同样支持
+
 ## v0.1.15
 
 ### 修复

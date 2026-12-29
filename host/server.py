@@ -68,6 +68,8 @@ DEFAULT_CONFIG = {
     "wifi_list": [],
     "boot_wait_sec": 20,
     "refresh_sec": 180,
+    "wifi_control": False,     # 通过 WiFi（HTTP POST /push）推给 8266，不用串口
+    "esp_ip": "",              # 8266 的 IP（留空 → 自动 UDP 发现）
 }
 
 CONFIG = dict(DEFAULT_CONFIG)
@@ -121,6 +123,8 @@ def load_config():
     cfg["italic_model"] = bool(cfg.get("italic_model", False))
     cfg["italic_weather"] = bool(cfg.get("italic_weather", False))
     cfg["flip_vertical"] = bool(cfg.get("flip_vertical", False))   # 上下反转（分光棱镜用）
+    cfg["wifi_control"] = bool(cfg.get("wifi_control", False))     # 通过 WiFi 控制 8266
+    cfg["esp_ip"] = str(cfg.get("esp_ip") or "").strip()
     # ---- 8266 自联网设置 ----
     def _clampi(v, lo, hi, dflt):
         try:
@@ -461,6 +465,69 @@ def build_snapshot():
     }
 
 
+# ---------------- 上位机 → ESP8266 WiFi 控制 ----------------
+# 板子连上 WiFi 后起 HTTP 服务（POST /push，body 即快照 JSON）和 UDP 发现（9999）。
+ESP_WIFI_PORT = 8080
+DISCOVER_PORT = 9999
+DISCOVER_MSG = b"TS_DISCOVER"
+
+
+def discover_esp(timeout=2.0):
+    """UDP 广播找板子：板子收到 TS_DISCOVER 回 'TS_HERE <ip>'。找不到返回 ''。
+    同时发 255.255.255.255 和各本机网段的定向广播（多网卡/有 VPN 时全局广播可能走错网卡）。"""
+    import socket
+    targets = {"255.255.255.255"}
+    try:
+        t = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            t.connect(("8.8.8.8", 80))              # 不真正发包，只为取主出口 IP
+            targets.add(".".join(t.getsockname()[0].split(".")[:3] + ["255"]))
+        finally:
+            t.close()
+    except Exception:
+        pass
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip.count(".") == 3 and not ip.startswith("127."):
+                targets.add(".".join(ip.split(".")[:3] + ["255"]))
+    except Exception:
+        pass
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    s.settimeout(0.4)
+    try:
+        deadline = time.time() + timeout
+        sent = 0.0
+        while time.time() < deadline:
+            if time.time() - sent > 0.6:            # 每 0.6s 再广播一轮
+                sent = time.time()
+                for t in targets:
+                    try:
+                        s.sendto(DISCOVER_MSG, (t, DISCOVER_PORT))
+                    except Exception:
+                        pass
+            try:
+                data, addr = s.recvfrom(128)
+            except socket.timeout:
+                continue
+            if data.strip().startswith(b"TS_HERE"):
+                return addr[0]
+    except Exception as exc:
+        print("[wifi] discover failed: %s" % exc, flush=True)
+    finally:
+        s.close()
+    return ""
+
+
+def push_wifi(payload, ip, port=ESP_WIFI_PORT, timeout=5):
+    """把快照 JSON 以 HTTP POST 推到板子（直连不走代理）。成功返回 True。"""
+    req = urllib.request.Request(
+        "http://%s:%d/push" % (ip, port), data=payload, method="POST",
+        headers={"Content-Type": "application/json"})
+    with DIRECT_OPENER.open(req, timeout=timeout) as resp:
+        return 200 <= resp.status < 300
+
+
 def main():
     global CONFIG, OPENER
     if serial is None:
@@ -471,7 +538,34 @@ def main():
     OPENER = make_opener(CONFIG["proxy"])
 
     ser = None
+    last_disc = 0.0
     while True:
+        if CONFIG.get("wifi_control"):
+            if ser is not None:                    # 切到 WiFi 模式：释放串口
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                ser = None
+            ip = CONFIG.get("esp_ip") or ""
+            if not ip and time.time() - last_disc > 5:
+                last_disc = time.time()
+                ip = discover_esp(1.5)
+                if ip:
+                    print("[host] found ESP at %s" % ip, flush=True)
+            if not ip:
+                print("[host] wifi: esp not found (set esp_ip or wait)", flush=True)
+                time.sleep(5)
+                continue
+            try:
+                payload = json.dumps(build_snapshot(), ensure_ascii=False).encode("utf-8")
+                push_wifi(payload, ip)
+                print("[host] pushed %d bytes via WiFi %s" % (len(payload), ip), flush=True)
+            except Exception as exc:
+                print("[host] wifi push failed: %s" % exc, flush=True)
+            time.sleep(REFRESH_INTERVAL)
+            continue
+
         if ser is None:
             try:
                 # 先设好 DTR/RTS 再 open，避免打开瞬间的默认电平把板子复位

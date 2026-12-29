@@ -108,9 +108,20 @@ class _StdoutToLog:
 def worker_loop():
     ser = None
     last_push = 0.0
+    last_disc = 0.0
     while not WORKER["stop"]:
         cfg = bridge.CONFIG
-        if ser is None or WORKER["reopen"]:
+        wifi_ctl = bool(cfg.get("wifi_control", False))
+
+        if wifi_ctl:
+            if ser is not None:            # 切到 WiFi 模式：释放串口
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                ser = None
+            WORKER["reopen"] = False
+        elif ser is None or WORKER["reopen"]:
             if ser is not None:
                 try:
                     ser.close()
@@ -138,20 +149,37 @@ def worker_loop():
             last_push = time.time()
             try:
                 snap = bridge.build_snapshot()
-                line = json.dumps(snap, ensure_ascii=False) + "\n"
-                ser.write(line.encode("utf-8"))
-                ser.flush()
+                payload = json.dumps(snap, ensure_ascii=False).encode("utf-8")
                 ds = snap.get("deepseek", {})
                 w = snap.get("weather", {})
-                log("[host] pushed %dB | %s %s | weather=%s" % (
-                    len(line.encode("utf-8")), ds.get("amount"), ds.get("unit"), w.get("location")))
+                if wifi_ctl:
+                    ip = (cfg.get("esp_ip") or "").strip()
+                    if not ip and time.time() - last_disc > 5:
+                        last_disc = time.time()
+                        ip = bridge.discover_esp(1.5)
+                        if ip:
+                            log("[host] 发现 ESP8266: %s" % ip)
+                    if not ip:
+                        log("[host] WiFi 推送：未找到 ESP（填 IP 或点「搜索」）")
+                    else:
+                        bridge.push_wifi(payload, ip)
+                        log("[host] pushed %dB via WiFi %s | %s %s | weather=%s" % (
+                            len(payload), ip, ds.get("amount"), ds.get("unit"), w.get("location")))
+                else:
+                    ser.write(payload + b"\n")
+                    ser.flush()
+                    log("[host] pushed %dB | %s %s | weather=%s" % (
+                        len(payload), ds.get("amount"), ds.get("unit"), w.get("location")))
             except Exception as exc:
-                log("[host] serial write failed: %s" % exc)
-                try:
-                    ser.close()
-                except Exception:
-                    pass
-                ser = None
+                if wifi_ctl:
+                    log("[host] wifi push failed: %s" % exc)
+                else:
+                    log("[host] serial write failed: %s" % exc)
+                    try:
+                        ser.close()
+                    except Exception:
+                        pass
+                    ser = None
         time.sleep(0.2)
 
 
@@ -273,6 +301,22 @@ class App:
         ttk.Entry(xrow, textvariable=self.var_proxy).grid(row=0, column=0, sticky="ew")
         tk.Label(xrow, text="留空=直连", bg=CARD, fg=MUTED, font=(FONT, 9)
                  ).grid(row=0, column=1, padx=(6, 0))
+
+        tk.Label(inner, text="WiFi 控制", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).grid(row=2, column=0, sticky="w", pady=3)
+        wrow = tk.Frame(inner, bg=CARD)
+        wrow.grid(row=2, column=1, sticky="ew", pady=3, padx=(12, 0))
+        self.var_wifi_ctl = tk.BooleanVar(value=bool(cfg.get("wifi_control", False)))
+        ttk.Checkbutton(wrow, text="用 WiFi 推送（不走串口）", variable=self.var_wifi_ctl,
+                        style="Card.TCheckbutton").pack(side="left")
+        tk.Label(wrow, text="ESP IP", bg=CARD, fg=TEXT, font=(FONT, 10)
+                 ).pack(side="left", padx=(14, 4))
+        self.var_esp_ip = tk.StringVar(value=cfg.get("esp_ip", ""))
+        ttk.Entry(wrow, textvariable=self.var_esp_ip, width=15).pack(side="left")
+        ttk.Button(wrow, text="搜索", style="Small.TButton",
+                   command=self.search_esp).pack(side="left", padx=(6, 0))
+        tk.Label(wrow, text="留空自动发现", bg=CARD, fg=MUTED, font=(FONT, 9)
+                 ).pack(side="left", padx=(6, 0))
 
         # ── 卡片：显示与系统 ──
         inner = self._card(colL, "显示与系统")
@@ -415,6 +459,18 @@ class App:
         for e in self.wifi_pass_entries:
             e.configure(show=show)
 
+    def search_esp(self):
+        log("[gui] 正在搜索 ESP8266 (UDP 广播) ...")
+        threading.Thread(target=self._do_search_esp, daemon=True).start()
+
+    def _do_search_esp(self):
+        try:
+            ip = bridge.discover_esp(2.0)
+        except Exception as exc:
+            log("[gui] esp search failed: %s" % exc)
+            ip = ""
+        UIQ.put(("esp_found", ip, ""))
+
     def search_city(self):
         q = self.var_city.get().strip()
         if not q:
@@ -512,6 +568,12 @@ class App:
                 kind, a, b = UIQ.get_nowait()
                 if kind == "city_results":
                     self._show_city_results(a, b)
+                elif kind == "esp_found":
+                    if a:
+                        self.var_esp_ip.set(a)
+                        log("[gui] 找到 ESP8266: %s" % a)
+                    else:
+                        log("[gui] 没找到 ESP8266（确认板子已连上同一 WiFi）")
         except queue.Empty:
             pass
         self.root.after(200, self.pump)
@@ -566,6 +628,8 @@ class App:
             "italic_model": bool(self.var_italic_model.get()),
             "italic_weather": bool(self.var_italic_weather.get()),
             "flip_vertical": bool(self.var_flip.get()),
+            "wifi_control": bool(self.var_wifi_ctl.get()),
+            "esp_ip": self.var_esp_ip.get().strip(),
             "wifi_list": [
                 {"ssid": vs.get().strip(), "pass": vp.get()}
                 for (vs, vp) in self.wifi_vars if vs.get().strip()
