@@ -90,16 +90,25 @@ const int BOOT_SEG_Y  = BOOT_BAR_Y + 2;   // 140
 int bootSegDone = 0;
 int bootSegAnim = 0;
 unsigned long lastBootAnimMs = 0;
+// 各阶段名义时长（ms）：当前段按经过时间从 0 渐满（单调，不回绕），不再反复“抽”
+const unsigned long BOOT_STAGE_MS[BOOT_SEGS] = { 10000UL, 8000UL, 20000UL, 30000UL, 1000UL };
+unsigned long bootStageStartMs = 0;
 
 int bootSegX(int i) { return BOOT_BAR_IX + (i * BOOT_BAR_IW) / BOOT_SEGS; }   // 段边界 i=0..5
 
 void drawBootSegments() {
-  tft.fillRect(BOOT_BAR_IX, BOOT_SEG_Y, BOOT_BAR_IW, BOOT_SEG_H, TFT_BLACK);   // 内条清黑
-  if (bootSegDone > 0) {                    // 已完成段连续涂绿（无分段线）
-    tft.fillRect(BOOT_BAR_IX, BOOT_SEG_Y, bootSegX(bootSegDone) - BOOT_BAR_IX, BOOT_SEG_H, TFT_GREEN);
+  int doneX = (bootSegDone > 0) ? bootSegX(bootSegDone) : BOOT_BAR_IX;
+  if (bootSegDone > 0) {                    // 已完成段连续涂绿（无分段线，不先清黑避免闪烁）
+    tft.fillRect(BOOT_BAR_IX, BOOT_SEG_Y, doneX - BOOT_BAR_IX, BOOT_SEG_H, TFT_GREEN);
   }
   if (bootSegDone < BOOT_SEGS && bootSegAnim > 0) {   // 当前段内扫描
-    tft.fillRect(bootSegX(bootSegDone), BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+    tft.fillRect(doneX, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+    int restX = doneX + bootSegAnim;
+    int restW = (BOOT_BAR_IX + BOOT_BAR_IW) - restX;
+    if (restW > 0) tft.fillRect(restX, BOOT_SEG_Y, restW, BOOT_SEG_H, TFT_BLACK);
+  } else {
+    int restW = (BOOT_BAR_IX + BOOT_BAR_IW) - doneX;
+    if (restW > 0) tft.fillRect(doneX, BOOT_SEG_Y, restW, BOOT_SEG_H, TFT_BLACK);
   }
 }
 
@@ -110,20 +119,23 @@ void bootProgress(int done) {
   if (done <= bootSegDone) return;
   bootSegDone = done;
   bootSegAnim = 0;
+  bootStageStartMs = millis();
   drawBootSegments();
 }
 
-// 当前段内扫描动画（由 readSerial() 节流驱动，阻塞等待期间也能动）
+// 当前段按阶段时长渐满（由 readSerial()/loop 节流驱动，阻塞等待期间也能动；单调不回绕）
 void bootTick() {
   if (bootDone || bootSegDone >= BOOT_SEGS) return;
   unsigned long now = millis();
   if (now - lastBootAnimMs < 40) return;
   lastBootAnimMs = now;
   int x0 = bootSegX(bootSegDone), w = bootSegX(bootSegDone + 1) - x0;
-  bootSegAnim += 2;
-  if (bootSegAnim > w) bootSegAnim = 0;
-  tft.fillRect(x0, BOOT_SEG_Y, w, BOOT_SEG_H, TFT_BLACK);
-  if (bootSegAnim > 0) tft.fillRect(x0, BOOT_SEG_Y, bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+  int target = (int)((unsigned long)w * (now - bootStageStartMs) / BOOT_STAGE_MS[bootSegDone]);
+  if (target > w) target = w;
+  if (target > bootSegAnim) {                          // 只增量画新增部分，不重画整段
+    tft.fillRect(x0 + bootSegAnim, BOOT_SEG_Y, target - bootSegAnim, BOOT_SEG_H, TFT_GREEN);
+    bootSegAnim = target;
+  }
 }
 
 void setBootStatus(const char* s) {
@@ -142,10 +154,22 @@ void setBootStatus(const char* s) {
   }
 }
 
+// WiFi 连接状态行：恢复小号字体（font 2 双画加粗，与放大前一致）
+void setBootStatusWifi(const char* ssid) {
+  snprintf(bootStatus, sizeof(bootStatus), "WiFi: %s", ssid);
+  if (!bootDone) {
+    tft.fillRect(0, 162, 240, 34, TFT_BLACK);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(TFT_WHITE, TFT_BLACK);
+    tft.drawString(bootStatus, 120, 180, 2);
+    tft.drawString(bootStatus, 121, 180, 2);
+  }
+}
+
 // ---- 开机底部横幅：黑底白字 + 红蓝斜条纹只落在字上 ----
 // 条纹全部同角度（45°，左上→右下，按 q = x - y 划分条带）；宽度不等（4..10px）；数量不等（红 10 / 蓝 6）
 // 分布：第一条出现在横幅约 36% 处；密度按半高斯（峰值在右端 x=214，σ=62）向右递增，
-// 稀疏段红蓝混合 → 右侧最密处为红底（红段 5..14px 连续铺满）+ 非常细的蓝线（1..2px，间距不等）
+// 稀疏段红蓝混合 → 右侧最密处为红底（红段 5..14px 连续铺满）+ 蓝线（3..6px，间距不等）
 // 用 16-bit sprite 做遮罩：先在 sprite 里画白色文字，再只对字形像素按条纹上色 → 黑底不受影响
 #define BOOT_BAND_Y 204
 #define BOOT_BAND_H 36
@@ -183,7 +207,7 @@ void buildStripes() {
     q += w + gap;
   }
 
-  // 2) 密集段（右侧）：红底（红段 5..14px 连续铺满）+ 很细的蓝线（1..2px，间距不等；
+  // 2) 密集段（右侧）：红底（红段 5..14px 连续铺满）+ 蓝线（3..6px，间距不等；
   //    25% 概率不插蓝线 → 红块更宽，蓝线间距更不规则）
   while (q < 214 && nStripes < STRIPE_MAX) {
     rng = rng * 1664525UL + 1013904223UL;
@@ -251,6 +275,7 @@ void drawBootScreen() {
   tft.drawRect(BOOT_BAR_X, BOOT_BAR_Y, BOOT_BAR_W, BOOT_BAR_H, TFT_WHITE);
   bootSegDone = 0;
   bootSegAnim = 0;
+  bootStageStartMs = millis();
   drawBootSegments();
   drawPoweredBanner();
   setBootStatus(bootStatus);
@@ -386,6 +411,7 @@ void wifiService(unsigned long now, bool hostSilent) {
     Serial.println();
     WiFi.disconnect();
     wifiTrying = false;                       // 超时 → 接着试下一个候选
+    if (wifiTryIdx >= wifiCandCount()) lastWifiTryMs = now;   // 整轮结束时刻起算退避
   }
   if (connected) { bootProgress(1); return; }
   int total = wifiCandCount();
@@ -400,14 +426,11 @@ void wifiService(unsigned long now, bool hostSilent) {
   if (!wifiModeSet) { WiFi.mode(WIFI_STA); wifiModeSet = true; delay(50); }
   WiFi.disconnect();
   WiFi.begin(ssid, pass);
-  char st[40];
-  snprintf(st, sizeof(st), "WiFi: %s", ssid);
-  setBootStatus(st);                          // 仅开机界面时生效
+  setBootStatusWifi(ssid);                    // 仅开机界面时生效（小号字）
   Serial.printf("Trying WiFi [%s] ...\n", ssid);
   wifiTrying = true;
   wifiTryStartMs = now;
   wifiTryIdx++;
-  if (wifiTryIdx >= total) lastWifiTryMs = now;   // 最后一个候选已发出：作为本轮结束时间
 }
 
 // SNTP 完成回调：由 settimeofday_cb 在 delay()/yield 时触发。
@@ -1126,7 +1149,9 @@ bool statWifiDrawn = false;
 int statBatPct = -2;           // -2 = 尚未绘制
 
 int readBatteryPct() {
-  int raw = analogRead(A0);
+  long sum = 0;
+  for (int i = 0; i < 8; i++) sum += analogRead(A0);
+  float raw = sum / 8.0f;
   float vbat = raw * (BAT_ADC_MV_MAX / 1023.0f) / 1000.0f * BAT_DIVIDER;
   if (vbat < BAT_PRESENT_V) return 0;   // 未接电池/采不到数据 → 0%
   int pct = (int)((vbat - BAT_V_MIN) / (BAT_V_MAX - BAT_V_MIN) * 100.0f + 0.5f);
@@ -1238,7 +1263,7 @@ void renderDeepSeekArea() {
 }
 
 // 温度着色（取整后与显示一致）：
-// >35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / -4..4 青蓝 / -14..-5 蓝 / < -15 深蓝
+// >35 红 / 25-35 黄 / 15-24 绿 / 5-14 白 / -5..4 青蓝 / -15..-6 蓝 / < -15 深蓝
 uint16_t tempColor(float t) {
   int v = (int)lroundf(t);
   if (v > 35) return TFT_RED;
@@ -1246,7 +1271,7 @@ uint16_t tempColor(float t) {
   if (v >= 15) return TFT_GREEN;
   if (v >= 5) return TFT_WHITE;
   if (v >= -5) return TFT_CYAN;
-  if (v >= -15) return 0x03BF;   // 蓝（低于 -5）
+  if (v >= -15) return 0x03BF;   // 蓝（-15..-6）
   return TFT_BLUE;               // 深蓝（低于 -15）
 }
 
@@ -1297,6 +1322,9 @@ void renderAll() {
 void uiTick() {
   if (!bootDone) { bootTick(); return; }
   unsigned long now = millis();
+  static unsigned long lastUiTickMs = 0;
+  if (now - lastUiTickMs < 20) return;   // 节流：避免 HTTP/TLS 读循环里每 ~1ms 空转重测
+  lastUiTickMs = now;
   checkDailyBaseReset();
   if (dsChanged) {
     dsChanged = false;
@@ -1372,7 +1400,8 @@ void loop() {
   ntpService(now);
 
   // 上位机离线且 WiFi 已连 → 8266 自取余额 / 天气（限频；失败保留断线前最后一次有效值）
-  if (!hostOnline && hostSilent && WiFi.status() == WL_CONNECTED) {
+  // 开机阶段若 NTP 刚发起且未完成，先等它结束（最多 8s 超时），避免跳过进度条里程碑 2
+  if (!hostOnline && hostSilent && WiFi.status() == WL_CONNECTED && (bootDone || timeSynced || !ntpPending)) {
     unsigned long dsIv = (unsigned long)wifiStore.refreshSec * 1000UL;
     if (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= dsIv) {
       bool okds = fetchDeepSeekSelf();

@@ -207,7 +207,7 @@ def fetch_deepseek():
             bal = d.get("available_balance")
             if bal is None:
                 raise ValueError("no data.available_balance")
-            unit = "USD" if "moonshot.ai" in base.lower() else "CNY"
+            unit = "USD" if ("moonshot.ai" in base.lower() or "moonshot.com" in base.lower()) else "CNY"
             return {"amount": str(round(float(bal), 2)), "unit": unit}
         if kind == "siliconflow":
             data = http_get_json(base + "/v1/user/info", hdr)
@@ -248,7 +248,7 @@ def _geocode_nominatim(query, count=10):
         addr = r.get("address") or {}
         # 英文名优先短名（Fushun 而不是 Fushun City）：8266 脱机自取要用它做 Open-Meteo 搜索，
         # 带 City 后缀的 "Fushun City" 在 Open-Meteo 地理编码里查不到
-        en = (nd.get("short_name:en") or nd.get("name:en") or r.get("name") or "").strip()
+        en = (nd.get("short_name:en") or nd.get("name:en") or nd.get("int_name") or r.get("name") or "").strip()
         if en.endswith(" City"):
             en = en[:-5].strip()
         out.append({
@@ -450,7 +450,7 @@ def build_snapshot():
         "self": {
             "key": CONFIG.get("deepseek_key", "") or "",
             "base": CONFIG.get("api_base", "") or "",
-            "city": (wx or {}).get("location") or "",
+            "city": (lambda s: s if s.replace("?", "").strip() else "")((wx or {}).get("location") or ""),
             "kind": _provider_kind(CONFIG.get("api_base") or "", CONFIG.get("provider", "")),
         },
         "deepseek": cached("deepseek", int(CONFIG.get("refresh_sec", 180)), fetch_deepseek),
