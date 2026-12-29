@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.4
+
+### 界面
+- 开机界面底部横幅：白底 + 流星式斜向条纹（左上→右下；红/蓝各 3 种深浅、红多蓝少、宽 1-3px、
+  长度/角度/位置伪随机，尾细头粗），"Powered by S&Ss" 改为与 Desktop Widget 同字号（12pt）**斜体**黑字压在条纹上
+- 开机状态文字（waiting host... / loading xxx 等）改用 12pt 常规体（与 Desktop Widget 同字号，不加粗；超宽回退 font 2）
+
 ## v0.1.3
 
 ### 界面

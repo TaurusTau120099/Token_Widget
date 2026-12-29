@@ -130,19 +130,57 @@ void setBootStatus(const char* s) {
   strncpy(bootStatus, s, sizeof(bootStatus) - 1);
   bootStatus[sizeof(bootStatus) - 1] = 0;
   if (!bootDone) {
-    tft.fillRect(0, 164, 240, 30, TFT_BLACK);
+    tft.fillRect(0, 162, 240, 34, TFT_BLACK);
     tft.setTextDatum(MC_DATUM);
     tft.setTextColor(TFT_WHITE, TFT_BLACK);
-    if (tft.textWidth(bootStatus, 4) <= 232) {
-      // 状态文字放大到 font 4 加粗（偏移 1px 双画）
-      tft.drawString(bootStatus, 120, 180, 4);
-      tft.drawString(bootStatus, 121, 180, 4);
+    tft.setFreeFont(&FreeSans12pt7b);          // 与 Desktop Widget 同字号（12pt），不加粗
+    if (tft.textWidth(bootStatus) <= 232) {
+      tft.drawString(bootStatus, 120, 180);
     } else {
-      // 过长（如长 SSID）回退 font 2
-      tft.drawString(bootStatus, 120, 180, 2);
-      tft.drawString(bootStatus, 121, 180, 2);
+      tft.drawString(bootStatus, 120, 180, 2);   // 过长（如长 SSID）回退 font 2
     }
   }
+}
+
+// ---- 开机底部横幅：白底 + 流星条纹（左上→右下，红/蓝不等量、不等宽、无规律）+ 斜体 Powered by ----
+#define BOOT_BAND_Y 204
+#define BOOT_BAND_H 36
+uint32_t bootRngState = 0x5EED1234UL;   // 种子选定后红 11 条 / 蓝 7 条，横向铺满、纵向铺满
+
+uint32_t bootRand() {
+  bootRngState = bootRngState * 1664525UL + 1013904223UL;
+  return (bootRngState >> 16) & 0x7FFF;
+}
+
+void drawMeteorBand() {
+  tft.fillRect(0, BOOT_BAND_Y, 240, BOOT_BAND_H, TFT_WHITE);   // 白底
+  tft.setViewport(0, BOOT_BAND_Y, 240, BOOT_BAND_H, false);    // 条纹裁剪在白底横幅内
+  static const uint16_t reds[3]  = {0xF800, 0xD000, 0xA800};   // 亮红 / 红 / 暗红
+  static const uint16_t blues[3] = {0x001F, 0x02DF, 0x0193};   // 蓝 / 亮蓝 / 深蓝
+  for (int k = 0; k < 18; k++) {
+    uint32_t r1 = bootRand(), r2 = bootRand(), r3 = bootRand();
+    bool isRed = (r1 % 100) < 55;                    // 红多蓝少（不等量）
+    uint16_t col = isRed ? reds[(r1 / 100) % 3] : blues[(r1 / 100) % 3];
+    int w   = 1 + (int)(r2 % 3);                     // 宽 1..3（不等宽）
+    int len = 16 + (int)((r2 / 3) % 40);             // 长 16..55（不等长）
+    int slope = 4 + (int)(r3 % 5);                   // 每 10px 下移 4..8px（左上→右下）
+    int x1 = (int)((r3 / 5) % 226) - 8;
+    int y1 = BOOT_BAND_Y + 1 + (int)((r3 / 1130) % 8);
+    for (int i = 0; i < len; i++) {                  // 尾部细 → 头部粗（流星拖尾）
+      int x = x1 + i;
+      int y = y1 + (i * slope) / 10;
+      int th = 1 + ((w - 1) * i) / len;
+      tft.fillRect(x, y - th / 2, 1, th, col);
+    }
+    int hx = x1 + len, hy = y1 + (len * slope) / 10;
+    tft.fillRect(hx - 1, hy - w / 2, 2, w, col);     // 流星头
+  }
+  tft.resetViewport();
+  // 文字：与 Desktop Widget 同字号（12pt）、斜体、黑字透明底压在条纹上
+  tft.setFreeFont(&FreeSansBoldOblique12pt7b);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(TFT_BLACK);
+  tft.drawString("Powered by S&Ss", 120, BOOT_BAND_Y + BOOT_BAND_H / 2);
 }
 
 void drawBootScreen() {
@@ -158,9 +196,7 @@ void drawBootScreen() {
   bootSegDone = 0;
   bootSegAnim = 0;
   drawBootSegments();
-  tft.setTextFont(2);
-  tft.setTextColor(TFT_LIGHTGREY, TFT_BLACK);
-  tft.drawString("Powered by S&Ss", 120, 222, 2);
+  drawMeteorBand();
   setBootStatus(bootStatus);
 }
 
