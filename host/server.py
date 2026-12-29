@@ -2,7 +2,7 @@
 """PC host bridge ("上位机") for the ESP8266 desk-widget — SERIAL mode.
 
 Fetches DeepSeek balance and 3-day weather (yesterday / today / tomorrow) and
-pushes the combined JSON to the ESP8266 over serial (COM10) every 60s.
+pushes the combined JSON to the ESP8266 over serial (COM10) every 10s.
 
 Fetch schedule (to reduce network overhead):
   - DeepSeek: cached, refreshed every 5 minutes.
@@ -32,7 +32,6 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 REFRESH_INTERVAL = 10          # push interval (seconds)
-DEEPSEEK_TTL = 5 * 60          # 5 minutes
 WEATHER_TTL = 4 * 3600         # 4 hours
 REQUEST_TIMEOUT = 10
 FAIL_RETRY = 30        # 抓取失败后多久再试（秒）
@@ -44,6 +43,7 @@ IP_LOOKUP_URL = "http://ip-api.com/json/?fields=status,country,regionName,city,l
 PROVIDERS = [
     {"name": "DeepSeek 官方", "url": "https://api.deepseek.com", "kind": "deepseek"},
     {"name": "Moonshot (Kimi)", "url": "https://api.moonshot.cn", "kind": "moonshot"},
+    {"name": "Moonshot (Kimi) 国际", "url": "https://api.moonshot.ai", "kind": "moonshot"},
     {"name": "SiliconFlow 国际", "url": "https://api.siliconflow.com", "kind": "siliconflow"},
     {"name": "OpenRouter", "url": "https://openrouter.ai/api", "kind": "openrouter"},
 ]
@@ -106,6 +106,7 @@ def load_config():
                 cfg["api_base"] = pv["url"]
                 break
     cfg["city"] = str(cfg.get("city") or "").strip()
+    cfg["city_id"] = str(cfg.get("city_id") or "").strip()
     cfg["model"] = str(cfg.get("model") or "DeepSeek").strip() or "DeepSeek"
     # 斜体开关：italic_model / italic_weather 独立；兼容旧版单一 "italic" 键
     legacy = raw.get("italic") if isinstance(raw, dict) else None
@@ -166,10 +167,22 @@ def http_get_json(url, headers=None, retries=2):
     raise last
 
 
-def _provider_kind(base):
+def _provider_kind(base, provider=""):
     b = (base or "").rstrip("/").lower()
     for pv in PROVIDERS:
         if pv["url"].rstrip("/").lower() == b:
+            return pv["kind"]
+    host = b.split("//")[-1].split("/")[0]
+    if "moonshot" in host or "kimi" in host:
+        return "moonshot"
+    if "siliconflow" in host:
+        return "siliconflow"
+    if "openrouter" in host:
+        return "openrouter"
+    if "deepseek" in host:
+        return "deepseek"
+    for pv in PROVIDERS:
+        if pv["name"] == provider:
             return pv["kind"]
     return "deepseek"      # 自定义网址默认按 DeepSeek 兼容格式（/user/balance）
 
@@ -179,7 +192,7 @@ def fetch_deepseek():
     if not key:
         return {"amount": None, "unit": None}
     base = (CONFIG.get("api_base") or "https://api.deepseek.com").rstrip("/")
-    kind = _provider_kind(base)
+    kind = _provider_kind(base, CONFIG.get("provider", ""))
     hdr = {"Authorization": "Bearer " + key, "Accept": "application/json"}
     try:
         if kind == "moonshot":
@@ -217,6 +230,7 @@ def geocode_search(query, count=10):
     out = []
     for r in (data.get("results") or []):
         out.append({
+            "id": r.get("id"),
             "name": r.get("name", ""),
             "admin1": r.get("admin1", ""),
             "country": r.get("country", ""),
@@ -234,6 +248,21 @@ def to_ascii(s):
 
 def get_location():
     city = CONFIG.get("city") or ""
+    city_id = CONFIG.get("city_id") or ""
+    if city_id:
+        try:
+            r = http_get_json("%s?id=%s&language=zh" % (GEOCODING_GET_URL, urllib.parse.quote(city_id)))
+            lat, lon = r["latitude"], r["longitude"]
+            disp = r.get("name", city)
+            try:
+                en = http_get_json("%s?id=%s&language=en" % (GEOCODING_GET_URL, urllib.parse.quote(city_id)))
+                if en.get("name"):
+                    disp = en["name"]
+            except Exception as exc:
+                print("[weather] en name lookup failed: %s" % exc, flush=True)
+            return lat, lon, to_ascii(disp)
+        except Exception as exc:
+            print("[weather] city_id lookup failed: %s (fallback name)" % exc, flush=True)
     if city:
         try:
             url = ("%s?name=%s&count=1&language=zh&format=json"
@@ -351,6 +380,7 @@ def cached(key, ttl, fetcher):
 
 
 def build_snapshot():
+    wx = cached("weather", WEATHER_TTL, fetch_weather)
     return {
         "ok": True,
         "ts": int(time.time()),
@@ -360,8 +390,14 @@ def build_snapshot():
         "wifi": CONFIG.get("wifi_list", []),
         "boot_wait": int(CONFIG.get("boot_wait_sec", 20)),
         "refresh": int(CONFIG.get("refresh_sec", 180)),
+        # 脱机自取参数：8266 存 EEPROM，上位机关闭后自行联网时使用
+        "self": {
+            "key": CONFIG.get("deepseek_key", "") or "",
+            "base": CONFIG.get("api_base", "") or "",
+            "city": (wx or {}).get("location") or "",
+        },
         "deepseek": cached("deepseek", int(CONFIG.get("refresh_sec", 180)), fetch_deepseek),
-        "weather": cached("weather", WEATHER_TTL, fetch_weather),
+        "weather": wx,
     }
 
 
@@ -379,6 +415,11 @@ def main():
         if ser is None:
             try:
                 ser = serial.Serial(CONFIG["serial_port"], CONFIG["baud"], timeout=1)
+                try:
+                    ser.dtr = False
+                    ser.rts = False
+                except Exception:
+                    pass
                 print("[host] serial open %s @ %d" % (CONFIG["serial_port"], CONFIG["baud"]),
                       flush=True)
             except Exception as exc:
@@ -391,7 +432,7 @@ def main():
             line = json.dumps(build_snapshot(), ensure_ascii=False) + "\n"
             ser.write(line.encode("utf-8"))
             ser.flush()
-            print("[host] pushed %d bytes" % len(line), flush=True)
+            print("[host] pushed %d bytes" % len(line.encode("utf-8")), flush=True)
         except Exception as exc:
             print("[host] serial write failed: %s" % exc, flush=True)
             try:

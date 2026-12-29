@@ -2,6 +2,17 @@
 
 ## 未发布（main）
 
+### 修复（代码审计整改）
+- 固件：自取余额请求改 HTTP/1.0（与天气路径一致）；两个 HTTP(S) 读循环加 15s 总超时 + 空闲 yield
+- 固件：脱机联网/校时等阻塞等待期间穿插读串口，上位机恢复立即放弃回退
+- 固件：上位机下发的 API Key / 订阅网址 / 英文城市 随快照下发并存 EEPROM（WifiStore v3），
+  8266 脱机自取优先使用（空则回退 config.h）；EEPROM 扩容到 1024B
+- 固件：余额滚动改视口裁剪，消除每帧清重画 DAY 区的闪烁；天气区清屏起点 160→155（修斜体标签残影）
+- 上位机：`_provider_kind` 按 URL/域名/provider 名识别供应商（moonshot.ai 可用，增 Moonshot 国际预设）；
+  城市选择保存 city_id 精确锁定（同名城市不再选错）；串口打开后 DTR/RTS 拉低；日志限行 800；
+  字节数日志修正；去掉重复 load_config；test_usage.py 删除、test_serial.py 更新；
+  config.example.json/README 同步新字段
+
 ### 新增
 - 上位机界面双列布局重构（920×680）：左列 模型与账号 / 串口连接 / 显示与系统，右列 8266 自联网设置 / 运行日志
 - 「模型与账号」新增「供应商」下拉（DeepSeek 官方 / Moonshot(Kimi) / SiliconFlow 国际 / OpenRouter / 自定义）

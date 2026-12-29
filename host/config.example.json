@@ -3,8 +3,14 @@
   "baud": 115200,
   "proxy": "",
   "deepseek_key": "",
+  "provider": "DeepSeek 官方",
+  "api_base": "https://api.deepseek.com",
   "city": "",
+  "city_id": "",
   "model": "DeepSeek",
   "italic_model": false,
-  "italic_weather": false
+  "italic_weather": false,
+  "wifi_list": [],
+  "boot_wait_sec": 20,
+  "refresh_sec": 180
 }

@@ -120,6 +120,11 @@ def worker_loop():
             WORKER["reopen"] = False
             try:
                 ser = bridge.serial.Serial(cfg["serial_port"], int(cfg["baud"]), timeout=1)
+                try:
+                    ser.dtr = False
+                    ser.rts = False
+                except Exception:
+                    pass
                 log("[host] serial open %s @ %d" % (cfg["serial_port"], int(cfg["baud"])))
                 last_push = 0.0
             except Exception as exc:
@@ -137,7 +142,7 @@ def worker_loop():
                 ds = snap.get("deepseek", {})
                 w = snap.get("weather", {})
                 log("[host] pushed %dB | %s %s | weather=%s" % (
-                    len(line), ds.get("amount"), ds.get("unit"), w.get("location")))
+                    len(line.encode("utf-8")), ds.get("amount"), ds.get("unit"), w.get("location")))
             except Exception as exc:
                 log("[host] serial write failed: %s" % exc)
                 try:
@@ -157,7 +162,7 @@ class App:
         root.configure(bg=BG)
 
         self._setup_style()
-        cfg = bridge.load_config()
+        cfg = bridge.CONFIG
 
         # ── 顶部标题栏 ──
         head = tk.Frame(root, bg=ACCENT)
@@ -222,6 +227,7 @@ class App:
         crow.grid(row=4, column=1, sticky="ew", pady=3, padx=(12, 0))
         crow.columnconfigure(0, weight=1)
         self.city_map = {}
+        self.city_pick = None
         self.var_city = tk.StringVar(value=cfg.get("city", ""))
         self.cmb_city = ttk.Combobox(crow, textvariable=self.var_city)
         self.cmb_city.grid(row=0, column=0, sticky="ew")
@@ -323,7 +329,7 @@ class App:
         ttk.Checkbutton(brow2, text="显示密码", variable=self.var_show_wifi,
                         command=self.toggle_wifi_pass, style="Card.TCheckbutton"
                         ).pack(side="left")
-        tk.Label(brow2, text="保存后经串口写入 8266（EEPROM，断电不丢）", bg=CARD, fg=MUTED,
+        tk.Label(brow2, text="保存后经串口写入 8266（EEPROM，断电不丢）；脱机自取用下发的 Key / 订阅网址 / 英文城市", bg=CARD, fg=MUTED,
                  font=(FONT, 9)).pack(side="left", padx=(10, 0))
 
         # ── 运行日志（右列，撑满剩余高度）──
@@ -418,7 +424,7 @@ class App:
             disp = " · ".join(p for p in parts if p)
             if disp in self.city_map:
                 continue
-            self.city_map[disp] = r.get("name", q)
+            self.city_map[disp] = {"name": r.get("name", q), "id": r.get("id")}
             vals.append(disp)
         if not vals:
             log("[gui] 没找到城市: %s" % q)
@@ -431,10 +437,17 @@ class App:
 
     def city_selected(self, event=None):
         disp = self.cmb_city.get()
-        name = self.city_map.get(disp)
-        if name:
+        sel = self.city_map.get(disp)
+        if sel:
+            if isinstance(sel, dict):
+                name = sel.get("name") or disp
+                cid = sel.get("id")
+            else:
+                name = sel
+                cid = None
             self.var_city.set(name)
-            log("[gui] 已选城市: %s" % disp)
+            self.city_pick = (name, cid)
+            log("[gui] 已选城市: %s (id=%s)" % (disp, cid))
 
     def toggle_autostart(self):
         want = self.var_autostart.get()
@@ -452,6 +465,15 @@ class App:
                 self.txt.insert("end", msg + "\n")
                 self.txt.see("end")
                 self.txt.configure(state="disabled")
+                try:
+                    nlines = int(self.txt.index("end-1c").split(".")[0])
+                    if nlines > 800:
+                        self.txt.configure(state="normal")
+                        self.txt.delete("1.0", "%d.0" % (nlines - 500))
+                        self.txt.see("end")
+                        self.txt.configure(state="disabled")
+                except Exception:
+                    pass
         except queue.Empty:
             pass
         try:
@@ -493,6 +515,13 @@ class App:
         except ValueError:
             messagebox.showerror("错误", "刷新频率需为 60~43200 秒的整数（默认 180=3 分钟）")
             return
+        city = self.var_city.get().strip()
+        city_id = ""
+        try:
+            if self.city_pick and self.city_pick[0] == city and self.city_pick[1] is not None:
+                city_id = str(self.city_pick[1])
+        except Exception:
+            city_id = ""
         cfg = {
             "serial_port": self.var_port.get().strip() or "COM10",
             "baud": baud,
@@ -500,7 +529,8 @@ class App:
             "deepseek_key": self.var_key.get().strip(),
             "provider": self.var_provider.get().strip() or "DeepSeek 官方",
             "api_base": self.var_api_base.get().strip().rstrip("/"),
-            "city": self.var_city.get().strip(),
+            "city": city,
+            "city_id": city_id,
             "model": model,
             "italic_model": bool(self.var_italic_model.get()),
             "italic_weather": bool(self.var_italic_weather.get()),

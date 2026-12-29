@@ -59,7 +59,7 @@ bool bootDone = false;
 char bootStatus[40] = "waiting host...";
 
 // ---- 8266 自联网 WiFi 凭据（上位机下发 → 存 EEPROM，持久化）----
-#define WIFI_STORE_MAGIC 0x54574D32UL
+#define WIFI_STORE_MAGIC 0x54574D33UL
 #define WIFI_MAX 5
 struct WifiEntry { char ssid[33]; char pass[65]; };
 struct WifiStore {
@@ -68,6 +68,9 @@ struct WifiStore {
   uint8_t bootWaitSec;   // 0-60；0 = 不等上位机直接连 WiFi
   uint16_t refreshSec;   // 60-43200
   WifiEntry list[WIFI_MAX];
+  char apiKey[80];       // 上位机下发的 API Key（自取用；空=回退 config.h）
+  char apiBase[72];      // 订阅网址（如 https://api.deepseek.com；空=官方）
+  char selfCity[24];     // 自取天气英文城市（空=回退 config.h SELF_CITY）
 };
 WifiStore wifiStore;
 bool wifiStoreValid = false;
@@ -113,12 +116,15 @@ void animateBoot() {
 }
 
 void loadWifiStore() {
-  EEPROM.begin(600);
+  EEPROM.begin(1024);
   EEPROM.get(0, wifiStore);
   for (int i = 0; i < WIFI_MAX; i++) {
     wifiStore.list[i].ssid[32] = 0;
     wifiStore.list[i].pass[64] = 0;
   }
+  wifiStore.apiKey[79] = 0;
+  wifiStore.apiBase[71] = 0;
+  wifiStore.selfCity[23] = 0;
   if (wifiStore.magic == WIFI_STORE_MAGIC) {
     wifiStoreValid = true;
     if (wifiStore.count > WIFI_MAX) wifiStore.count = 0;
@@ -188,6 +194,8 @@ void syncClockIfNeeded(uint32_t ts) {
   }
 }
 
+void readSerial();   // 前置声明（阻塞等待期间穿插读串口）
+
 bool tryWiFi(const char* ssid, const char* pass) {
   char st[40];
   snprintf(st, sizeof(st), "WiFi: %s", ssid);
@@ -196,6 +204,8 @@ bool tryWiFi(const char* ssid, const char* pass) {
   WiFi.begin(ssid, pass);
   unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
+    readSerial();
+    if (hostOnline) { WiFi.disconnect(); return false; }   // 上位机恢复 → 放弃 WiFi
     delay(500);
     Serial.print(".");
   }
@@ -216,11 +226,13 @@ void connectWiFi() {
   // 上位机下发的 WiFi 列表（EEPROM，按优先级）优先；失败再试 config.h 里的
   if (wifiStoreValid) {
     for (int i = 0; i < wifiStore.count && i < WIFI_MAX; i++) {
+      if (hostOnline) return;
       if (wifiStore.list[i].ssid[0] && tryWiFi(wifiStore.list[i].ssid, wifiStore.list[i].pass)) return;
     }
   }
   int n = sizeof(WIFI_SSIDS) / sizeof(WIFI_SSIDS[0]);
   for (int i = 0; i < n; i++) {
+    if (hostOnline) return;
     if (tryWiFi(WIFI_SSIDS[i], WIFI_PASS)) return;
   }
 }
@@ -230,6 +242,8 @@ void syncTimeNTP() {
   configTime(8 * 3600, 0, "ntp.aliyun.com", "pool.ntp.org", "time.nist.gov");
   unsigned long start = millis();
   while (millis() - start < 5000) {
+    readSerial();
+    if (hostOnline) return;
     if (time(nullptr) > 1600000000) {
       timeSynced = true;
       time_t t = time(nullptr);
@@ -244,23 +258,42 @@ void syncTimeNTP() {
 
 bool fetchDeepSeekSelf() {
   setBootStatus("loading data...");
+  // 自取用 API 地址/Key：优先上位机下发（EEPROM），空则回退 config.h
+  const char* base = wifiStore.apiBase[0] ? wifiStore.apiBase : "https://api.deepseek.com";
+  const char* key = wifiStore.apiKey[0] ? wifiStore.apiKey : DEEPSEEK_API_KEY;
+  const char* hs = base;
+  if (strncmp(hs, "https://", 8) == 0) hs += 8;
+  else if (strncmp(hs, "http://", 7) == 0) hs += 7;
+  char host[80];
+  size_t hostLen = strcspn(hs, "/");
+  if (hostLen > sizeof(host) - 1) hostLen = sizeof(host) - 1;
+  memcpy(host, hs, hostLen);
+  host[hostLen] = 0;
+  const char* basePath = hs + hostLen;
+
   WiFiClientSecure client;
   client.setInsecure();
   client.setTimeout(12000);
   client.setBufferSizes(512, 512);
-  const char* host = "api.deepseek.com";
   if (!client.connect(host, 443)) return false;   // 失败保留上次有效值，不抹成 N/A
 
-  client.print("GET /user/balance HTTP/1.1\r\n");
+  String path = String(basePath) + "/user/balance";
+  client.print("GET ");
+  client.print(path);
+  client.print(" HTTP/1.0\r\n");
   client.printf("Host: %s\r\n", host);
   client.print("User-Agent: ESP8266\r\n");
-  client.printf("Authorization: Bearer %s\r\n", DEEPSEEK_API_KEY);
+  client.printf("Authorization: Bearer %s\r\n", key);
   client.print("Accept: application/json\r\nConnection: close\r\n\r\n");
 
   String body = "";
   bool bodyStarted = false;
   int status = 0;
+  unsigned long t0 = millis();
   while (client.connected() || client.available()) {
+    readSerial();
+    if (hostOnline) { client.stop(); return false; }   // 上位机恢复 → 放弃自取
+    if (millis() - t0 > 15000UL) break;                // 总超时
     if (client.available()) {
       String line = client.readStringUntil('\n');
       line.trim();
@@ -268,6 +301,8 @@ bool fetchDeepSeekSelf() {
         if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
         else if (line.length() == 0) bodyStarted = true;
       } else body += line;
+    } else {
+      delay(1);   // 无数据让出 CPU
     }
   }
   client.stop();
@@ -334,7 +369,11 @@ bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path,
   body = "";
   bool bodyStarted = false;
   int status = 0;
+  unsigned long t0 = millis();
   while (c.connected() || c.available()) {
+    readSerial();
+    if (hostOnline) { c.stop(); return false; }   // 上位机恢复 → 放弃自取
+    if (millis() - t0 > 15000UL) break;           // 总超时
     if (c.available()) {
       String line = c.readStringUntil('\n');
       line.trim();
@@ -342,6 +381,8 @@ bool httpGetVia(ClientT& c, const char* host, uint16_t port, const String& path,
         if (line.startsWith("HTTP/")) status = line.substring(9, 12).toInt();
         else if (line.length() == 0) bodyStarted = true;
       } else body += line;
+    } else {
+      delay(1);
     }
   }
   c.stop();
@@ -369,8 +410,9 @@ bool fetchWeatherSelf() {
   char locName[24];
   locName[0] = 0;
 
-  if (SELF_CITY[0]) {
-    String path = String("/v1/search?name=") + urlEncode(SELF_CITY) +
+  const char* selfCity = wifiStore.selfCity[0] ? wifiStore.selfCity : SELF_CITY;
+  if (selfCity[0]) {
+    String path = String("/v1/search?name=") + urlEncode(selfCity) +
                   "&count=1&language=en&format=json";
     String body;
     if (!httpsGetSelf("geocoding-api.open-meteo.com", path, body)) {
@@ -543,6 +585,15 @@ void applyHostJson(const String& json) {
       if (rs > 43200) rs = 43200;
       if (rs != (long)wifiStore.refreshSec) { wifiStore.refreshSec = (uint16_t)rs; changed = true; }
     }
+    JsonObject self = doc["self"].as<JsonObject>();
+    if (!self.isNull()) {
+      const char* sk = self["key"] | "";
+      const char* sb = self["base"] | "";
+      const char* sc = self["city"] | "";
+      if (strcmp(sk, wifiStore.apiKey) != 0) { strncpy(wifiStore.apiKey, sk, 79); wifiStore.apiKey[79] = 0; changed = true; }
+      if (strcmp(sb, wifiStore.apiBase) != 0) { strncpy(wifiStore.apiBase, sb, 71); wifiStore.apiBase[71] = 0; changed = true; }
+      if (strcmp(sc, wifiStore.selfCity) != 0) { strncpy(wifiStore.selfCity, sc, 23); wifiStore.selfCity[23] = 0; changed = true; }
+    }
     if (changed) {
       wifiStore.magic = WIFI_STORE_MAGIC;
       EEPROM.put(0, wifiStore);
@@ -696,11 +747,10 @@ void drawBalanceScrolling() {
   int unit = tft.textWidth(buf, 6) + 40;
   int off = balScroll % unit;
   tft.fillRect(0, 110, 160, 48, TFT_BLACK);
+  tft.setViewport(0, 110, 160, 48, false);  // 裁剪到左区：右溢部分不再画到 DAY 区
   tft.drawString(buf, 4 - off, 110, 6);
   tft.drawString(buf, 4 - off + unit, 110, 6);
-  // 右溢部分盖到了 DAY 区 → 清掉并重画
-  tft.fillRect(160, 80, 80, 72, TFT_BLACK);
-  drawDayDelta();
+  tft.resetViewport();
 }
 
 int labelWidth(const char* txt) {
@@ -846,7 +896,7 @@ void renderDeepSeekArea() {
 }
 
 void renderWeatherArea() {
-  tft.fillRect(0, 160, 240, 80, TFT_BLACK);
+  tft.fillRect(0, 155, 240, 85, TFT_BLACK);   // 155 起：覆盖斜体标签顶部行
   if (weatherValid) {
     drawWeatherLabels();
     tft.setTextDatum(TC_DATUM);
@@ -915,11 +965,11 @@ void loop() {
         if (tm->tm_hour == 0 && tm->tm_yday != lastSyncDay) syncTimeNTP();
       }
       unsigned long dsIv = (unsigned long)wifiStore.refreshSec * 1000UL;
-      if (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= dsIv) {
+      if (!hostOnline && (lastSelfFetchMs == 0 || now - lastSelfFetchMs >= dsIv)) {
         bool okds = fetchDeepSeekSelf();
         lastSelfFetchMs = okds ? now : (now - dsIv + 60000UL);  // 失败 60s 后重试
       }
-      if (lastWeatherSelfMs == 0 || now - lastWeatherSelfMs >= WEATHER_SELF_INTERVAL_MS) {
+      if (!hostOnline && (lastWeatherSelfMs == 0 || now - lastWeatherSelfMs >= WEATHER_SELF_INTERVAL_MS)) {
         bool okwx = fetchWeatherSelf();
         lastWeatherSelfMs = okwx ? now : (now - WEATHER_SELF_INTERVAL_MS + 60000UL);
       }

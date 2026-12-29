@@ -27,7 +27,7 @@ PC 上位机 (python host/gui.py)
 ESP8266 (src/main.cpp)
    ├─ 解析串口 JSON → 刷新屏幕（分区域刷新，无整屏闪烁）
    ├─ 时钟：开机对齐 + 每天 0 点对齐；每日变动基准：每天凌晨 2 点重置
-   └─ 上位机断开时：回退 WiFi 自查 DeepSeek（限频 5 分钟）
+   └─ 上位机断开时：回退 WiFi 自行取 DeepSeek + 天气（参数来自 EEPROM / 快照下发）
 ```
 
 ## 硬件
@@ -63,7 +63,10 @@ python host/gui.py                   # 或双击 start_host.bat
 点「保存并应用」即可。界面里的「开机自启」会写注册表 Run 键。
 
 `host/config.json` 字段：`serial_port`、`baud`、`proxy`、`deepseek_key`、
-`city`（中文/英文均可）、`model`（屏幕上显示的名称）、`italic_model`、`italic_weather`。
+`provider`（供应商名）、`api_base`（订阅网址/API base）、`city`/`city_id`（城市，id 为地理编码精确 id）、
+`model`（屏幕上显示的名称）、`italic_model`、`italic_weather`、
+`wifi_list`（上位机下发的 8266 自联网 WiFi 列表，最多 5 个按优先级）、
+`boot_wait_sec`（开机等待上位机秒数 0-60）、`refresh_sec`（余额刷新频率秒 60-43200）。
 
 ## 功能细节
 
@@ -75,7 +78,7 @@ python host/gui.py                   # 或双击 start_host.bat
 - **斜体开关**：模型名 / 天气部分可独立在 GUI 里切换斜体显示
 - **防卡死**：串口数据丢失才回退 WiFi 自查，且限频；主循环 10ms，滚动 1px/30ms
 - **上位机关闭也能用**：8266 自行连 WiFi 拉取 DeepSeek 余额 + Open-Meteo 三天天气 + NTP 校时
-  （城市用 `config.h` 的 `SELF_CITY` 英文名，留空则 IP 定位；上位机恢复后自动切回串口数据）
+  （优先使用上位机下发的 API Key / 订阅网址 / 英文城市（存 EEPROM），空则回退 `config.h` 的 `SELF_CITY`；上位机恢复后自动切回串口数据）
 
 ## 目录结构
 
@@ -89,7 +92,7 @@ python host/gui.py                   # 或双击 start_host.bat
 │   ├── gui.py               # tkinter 图形界面上位机（主入口）
 │   ├── server.py            # 无窗口命令行版（抓取 + 串口推送）
 │   ├── config.example.json  # 配置模板
-│   ├── test_usage.py / test_serial.py
+│   ├── test_serial.py
 ├── scripts/                 # 调试用：串口抓包、GUI 截图、DTR/RTS 测试
 └── start_host.bat           # 双击启动 GUI
 ```
@@ -99,3 +102,4 @@ python host/gui.py                   # 或双击 start_host.bat
 - 8266 无硬件浮点，绘制文字/图形避免抗锯齿类慢路径（drawWideLine 等）
 - 屏幕字库只有 ASCII（内置字体 + FreeSans FreeFont），所以天气地址显示英文地名
 - ChatGPT/Gemini 额度显示曾实现过，因需要 VPN/官方无额度接口等原因已移除
+- 固件 HTTPS 使用 `setInsecure()`（不校验证书，ESP8266 常见折中，存在中间人风险，仅个人局域网内使用）

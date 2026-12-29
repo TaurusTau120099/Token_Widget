@@ -13,12 +13,15 @@ now = int(time.time())
 sample = {
     "ok": True,
     "ts": now,
+    "model": "DeepSeek",
     "deepseek": {"amount": "86.23", "unit": "CNY"},
-    "chatgpt": {
-        "five_hour_remaining": "45",
-        "weekly_remaining": "12",
-        "five_hour_reset": str(now + 300),
-        "weekly_reset": str(now + 10080 * 60),
+    "weather": {
+        "location": "Shanghai",
+        "days": [
+            {"date": "12-28", "cond": "Sun", "max": "9", "min": "-1"},
+            {"date": "12-29", "cond": "Clr", "max": "10", "min": "0"},
+            {"date": "12-30", "cond": "Cld", "max": "8", "min": "-2"},
+        ],
     },
 }
 line = json.dumps(sample) + "\n"
